@@ -12,9 +12,9 @@ import midi_out
 import songs
 import theme
 try:
-    import nxsave as settings     # (inside Link's Tool Box: its settings file)
+    import nxsave as prefs        # (inside Link's Tool Box: its settings file)
 except ImportError:
-    import store as settings      # (Stepper Synth Player on its own: its own settings file)
+    import store as prefs         # (Stepper Synth Player on its own: its own settings file)
 
 MIDI_TYPES = ('.mid', '.midi')
 FOLDER_MAX = 500                 # buttons shown for one folder
@@ -25,7 +25,7 @@ def ask_ocarina_hero(parent, actions):
     for the first time). Several can be picked (Ctrl or Shift, or Select all). actions: the buttons, [(label, key)].
     Returns (key, [songs picked]) or None when closed."""
     from tkinter import filedialog
-    settings = settings.load_settings()
+    settings = prefs.load_settings()
     folder = settings.get('ocarina_hero_folder')
     songs = None
     while songs is None:
@@ -40,7 +40,7 @@ def ask_ocarina_hero(parent, actions):
             messagebox.showerror('Ocarina Hero songs', str(err), parent=parent)
             folder = None
     if settings.get('ocarina_hero_folder') != str(folder):
-        settings.save_settings({**settings.load_settings(), 'ocarina_hero_folder': str(folder)})
+        prefs.save_settings({**prefs.load_settings(), 'ocarina_hero_folder': str(folder)})
 
     win = tk.Toplevel(parent)
     win.title('Ocarina Hero songs')
@@ -106,9 +106,9 @@ def ask_ocarina_hero(parent, actions):
 
 
 def _keep_setting(key, value):
-    settings = settings.load_settings()
+    settings = prefs.load_settings()
     if settings.get(key) != value:
-        settings.save_settings({**settings, key: value})
+        prefs.save_settings({**settings, key: value})
 
 
 def _date(path):
@@ -201,7 +201,7 @@ class Page(ttk.Frame):
         self.device_box.pack(side='left', padx=(8, 0))
         ttk.Button(row, text='Refresh', command=self.refresh_devices).pack(side='left', padx=(6, 0))
         ttk.Label(row, text='Baud (USB)', style='Card.TLabel').pack(side='left', padx=(14, 0))
-        self.baud = tk.StringVar(value=str(settings.load_settings().get('stepper_baud') or 115200))
+        self.baud = tk.StringVar(value=str(prefs.load_settings().get('stepper_baud') or 115200))
         ttk.Combobox(row, textvariable=self.baud, values=('115200', '57600', '38400', '31250', '9600'),
                      width=8).pack(side='left', padx=(6, 0))
         notes_row = ttk.Frame(body, style='Card.TFrame')
@@ -232,7 +232,7 @@ class Page(ttk.Frame):
         self.songs_hint.pack(anchor='w')
         self.songs_bar = theme.FlowBar(body, style='Card.TFrame')
         self.songs_tools = theme.ListTools(body, self.songs_bar,
-                                           sort=settings.load_settings().get('sort_synth_songs') or 'A to Z',
+                                           sort=prefs.load_settings().get('sort_synth_songs') or 'A to Z',
                                            on_sort=lambda v: _keep_setting('sort_synth_songs', v))
         self.songs_tools.pack(anchor='w', pady=(6, 0))
         self.songs_bar.pack(fill='x', pady=(6, 0))
@@ -252,7 +252,7 @@ class Page(ttk.Frame):
         self.folder_hint.pack(anchor='w', pady=(6, 0))
         self.folder_bar = theme.FlowBar(body, style='Card.TFrame')
         self.folder_find = theme.ListTools(body, self.folder_bar,
-                                           sort=settings.load_settings().get('sort_synth_folder') or 'A to Z',
+                                           sort=prefs.load_settings().get('sort_synth_folder') or 'A to Z',
                                            on_sort=lambda v: _keep_setting('sort_synth_folder', v))
         self._folder_rows = []                # (each folder button's song: {name, path, bpm?})
         self.folder_bar.pack(fill='x', pady=(6, 0))
@@ -272,7 +272,7 @@ class Page(ttk.Frame):
         self._targets.update({f'MIDI: {name}': ('midi', i) for i, name in enumerate(midi_out.devices())})
         names = list(self._targets)
         self.device_box.configure(values=names)
-        saved = settings.load_settings().get('stepper_device')
+        saved = prefs.load_settings().get('stepper_device')
         if self.device.get() not in names:
             self.device.set(saved if saved in names else (names[0] if names else ''))
         if not names:
@@ -293,11 +293,11 @@ class Page(ttk.Frame):
             target = (*target, baud)
             events = midi_out.for_steppers(events)      # (the board: motors on channels 1-4, notes it plays cleanly)
         self.stop()
-        settings = settings.load_settings()
+        settings = prefs.load_settings()
         keep = {'stepper_device': self.device.get(), 'stepper_baud': target[2] if target[0] == 'serial' else
                 settings.get('stepper_baud')}
         if any(settings.get(k) != v for k, v in keep.items()):
-            settings.save_settings({**settings, **keep})
+            prefs.save_settings({**settings, **keep})
         self._stepper = midi_out.play_in_background(target, events, lambda err: self._inbox.put(err))
         self.note.configure(text=f'Playing {what} on {self.device.get()}'
                             + (' (starting in 2 seconds while the board restarts).' if target[0] == 'serial' else '.'))
@@ -323,7 +323,7 @@ class Page(ttk.Frame):
     # -- MIDI files
     @staticmethod
     def _parts():
-        parts = settings.load_settings().get('synth_parts')
+        parts = prefs.load_settings().get('synth_parts')
         return parts if isinstance(parts, dict) else {}
 
     def _part(self, path, data, ask=False):
@@ -340,8 +340,8 @@ class Page(ttk.Frame):
                       ['all'] + [list(p) for p, _l in parts])
         if choice is None:
             return None
-        settings = settings.load_settings()
-        settings.save_settings({**settings, 'synth_parts': {**self._parts(), str(path): choice}})
+        settings = prefs.load_settings()
+        prefs.save_settings({**settings, 'synth_parts': {**self._parts(), str(path): choice}})
         return (None if choice == 'all' else tuple(choice)), True
 
     def play_path(self, path, ask_part=False):
@@ -374,7 +374,7 @@ class Page(ttk.Frame):
     def play_file(self, path=None):
         """Play a MIDI file...: picks one, plays it, and gives it a button under Your MIDI songs."""
         from tkinter import filedialog
-        settings = settings.load_settings()
+        settings = prefs.load_settings()
         path = path or filedialog.askopenfilename(parent=self, title='Play a MIDI file',
                                                   initialdir=settings.get('midi_folder') or None,
                                                   filetypes=[('MIDI files', '*.mid *.midi'), ('All files', '*.*')])
@@ -382,19 +382,19 @@ class Page(ttk.Frame):
             return
         path = str(Path(path))
         if settings.get('midi_folder') != str(Path(path).parent):
-            settings.save_settings({**settings, 'midi_folder': str(Path(path).parent)})
+            prefs.save_settings({**settings, 'midi_folder': str(Path(path).parent)})
         if self.play_path(path):
             self.add_songs([{'name': Path(path).stem[:40], 'path': path}])
 
     # -- Your MIDI songs (kept in the settings)
     @staticmethod
     def songs():
-        rows = settings.load_settings().get('synth_songs')
+        rows = prefs.load_settings().get('synth_songs')
         return [r for r in rows if isinstance(r, dict) and r.get('name') and r.get('path')] \
             if isinstance(rows, list) else []
 
     def _keep(self, rows):
-        settings.save_settings({**settings.load_settings(), 'synth_songs': rows})
+        prefs.save_settings({**prefs.load_settings(), 'synth_songs': rows})
         self.show_songs()
 
     def show_songs(self):
@@ -471,11 +471,11 @@ class Page(ttk.Frame):
     # -- the song folder
     def choose_folder(self):
         from tkinter import filedialog
-        settings = settings.load_settings()
+        settings = prefs.load_settings()
         folder = filedialog.askdirectory(parent=self, title='A folder of MIDI songs',
                                          initialdir=settings.get('synth_folder') or settings.get('midi_folder') or None)
         if folder:
-            settings.save_settings({**settings, 'synth_folder': str(Path(folder))})
+            prefs.save_settings({**settings, 'synth_folder': str(Path(folder))})
             self.show_folder()
 
     def show_folder(self):
@@ -483,7 +483,7 @@ class Page(ttk.Frame):
         for b in self.folder_btns:
             b.destroy()
         self.folder_btns, self._folder_rows = [], []
-        folder = settings.load_settings().get('synth_folder')
+        folder = prefs.load_settings().get('synth_folder')
         self.folder_label.configure(text=folder or 'No folder picked yet')
         if not folder:
             self.folder_hint.configure(text='Pick a folder of MIDI files: each one gets a button. Right-click one to '
@@ -547,7 +547,7 @@ class Page(ttk.Frame):
         """One of the game's songs or your own ocarina songs, as MIDI notes (yours at their own BPM)."""
         pick = _tool('pick_one')
         rows = [(name, notes, None) for name, notes in songs.SONGS]
-        saved = settings.load_settings().get('ocarina_songs')
+        saved = prefs.load_settings().get('ocarina_songs')
         rows += [(r['name'], r['notes'], r.get('bpm')) for r in (saved if isinstance(saved, list) else [])
                  if isinstance(r, dict) and r.get('name') and r.get('notes')]
         if pick is None:
