@@ -9,7 +9,7 @@ from pathlib import Path
 from tkinter import ttk
 
 import midi_out
-import songs
+import songs as music        # (the songs module; "songs" is a list in places)
 import theme
 try:
     import nxsave as prefs        # (inside Link's Tool Box: its settings file)
@@ -34,7 +34,7 @@ def ask_ocarina_hero(parent, actions):
             if not folder:
                 return None
         try:
-            songs = songs.ocarina_hero_list(folder)
+            songs = music.ocarina_hero_list(folder)
         except ValueError as err:
             from tkinter import messagebox
             messagebox.showerror('Ocarina Hero songs', str(err), parent=parent)
@@ -62,7 +62,7 @@ def ask_ocarina_hero(parent, actions):
     shown = []
 
     def refresh(*_):
-        shown[:] = songs.search_songs(songs, text.get())
+        shown[:] = music.search_songs(songs, text.get())
         box.delete(0, 'end')
         for s in shown:
             box.insert('end', f'{s["title"]}  ·  {s["bpm"]} BPM' + (f'  ·  {s["subtitle"]}' if s['subtitle'] else ''))
@@ -210,7 +210,7 @@ class Page(ttk.Frame):
         self.own_notes = tk.StringVar(value='D F A B D^')
         ttk.Entry(notes_row, textvariable=self.own_notes, width=34).pack(side='left', padx=(8, 0))
         ttk.Label(notes_row, text='BPM', style='Card.TLabel').pack(side='left', padx=(14, 0))
-        self.bpm = tk.StringVar(value=str(songs.BPM))
+        self.bpm = tk.StringVar(value=str(music.BPM))
         ttk.Spinbox(notes_row, textvariable=self.bpm, from_=20, to=400, increment=5, width=6).pack(side='left',
                                                                                               padx=(6, 0))
         acts = theme.FlowBar(body, style='Card.TFrame')
@@ -332,7 +332,7 @@ class Page(ttk.Frame):
         kept = self._parts().get(str(path))
         if kept is not None and not ask:
             return (None if kept == 'all' else tuple(kept)), True
-        parts = songs.midi_parts(data)
+        parts = music.midi_parts(data)
         pick = _tool('pick_one')
         if len(parts) < 2 or pick is None:
             return None, False
@@ -350,13 +350,13 @@ class Page(ttk.Frame):
         if path.suffix.lower() == '.json':
             row = next((r for r in self.songs() if r['path'] == str(path)), {})
             return self.play_hero_song({'path': str(path), 'title': row.get('name') or path.stem,
-                                        'bpm': row.get('bpm') or songs.BPM})
+                                        'bpm': row.get('bpm') or music.BPM})
         try:
             data = path.read_bytes()
             got = self._part(path, data, ask_part)
             if got is None:
                 return False
-            events = songs.midi_events(data, got[0])
+            events = music.midi_events(data, got[0])
         except FileNotFoundError:
             self.note.configure(text=f'That file is gone: {path}. Right-click its button to delete it.')
             return False
@@ -489,7 +489,7 @@ class Page(ttk.Frame):
             self.folder_hint.configure(text='Pick a folder of MIDI files: each one gets a button. Right-click one to '
                                        'choose its part.')
             return
-        if songs.ocarina_hero_songs_dir(folder):      # (a copy of Ocarina Hero: its songs, not MIDI files)
+        if music.ocarina_hero_songs_dir(folder):      # (a copy of Ocarina Hero: its songs, not MIDI files)
             self._show_ocarina_hero(folder)
             return
         try:
@@ -510,7 +510,7 @@ class Page(ttk.Frame):
     def _show_ocarina_hero(self, folder):
         """The song folder is a copy of Ocarina Hero: a button for each of its songs (played from its melody)."""
         try:
-            songs = songs.ocarina_hero_list(folder)
+            songs = music.ocarina_hero_list(folder)
         except ValueError as err:
             self.folder_hint.configure(text=str(err))
             return
@@ -546,7 +546,7 @@ class Page(ttk.Frame):
     def play_song(self):
         """One of the game's songs or your own ocarina songs, as MIDI notes (yours at their own BPM)."""
         pick = _tool('pick_one')
-        rows = [(name, notes, None) for name, notes in songs.SONGS]
+        rows = [(name, notes, None) for name, notes in music.SONGS]
         saved = prefs.load_settings().get('ocarina_songs')
         rows += [(r['name'], r['notes'], r.get('bpm')) for r in (saved if isinstance(saved, list) else [])
                  if isinstance(r, dict) and r.get('name') and r.get('notes')]
@@ -554,7 +554,7 @@ class Page(ttk.Frame):
             return
         row = pick(self, 'Play a song', [r[0] for r in rows], rows)
         if row is not None:
-            self._play(songs.notes_events(songs.parse_notes(row[1]), row[2] or self.speed()), row[0])
+            self._play(music.notes_events(music.parse_notes(row[1]), row[2] or self.speed()), row[0])
 
     def play_ocarina_hero(self):
         """An Ocarina Hero song (searched in your copy of it), played from its own melody at its own BPM."""
@@ -574,22 +574,22 @@ class Page(ttk.Frame):
 
     def play_hero_song(self, song):
         try:
-            _notes, melody = songs.ocarina_hero_file(song['path'])
+            _notes, melody = music.ocarina_hero_file(song['path'])
         except (OSError, ValueError, KeyError) as err:
             self.note.configure(text=f'Could not read that song: {err}')
             return False
-        return self._play(songs.melody_events(melody, song['bpm']), song['title'])
+        return self._play(music.melody_events(melody, song['bpm']), song['title'])
 
     def speed(self):
         try:
             return max(20, min(400, round(float(self.bpm.get()))))
         except ValueError:
-            return songs.BPM
+            return music.BPM
 
     def play_own(self):
         try:
-            notes = songs.parse_notes(self.own_notes.get())
+            notes = music.parse_notes(self.own_notes.get())
         except ValueError as err:
             self.note.configure(text=str(err))
             return
-        self._play(songs.notes_events(notes, self.speed()), 'your notes')
+        self._play(music.notes_events(notes, self.speed()), 'your notes')
