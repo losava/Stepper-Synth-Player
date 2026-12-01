@@ -1,0 +1,5 @@
+share/
+__pycache__/
+*.pyc
+synth_settings.json
+synth_settings.tmp

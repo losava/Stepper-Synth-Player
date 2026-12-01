@@ -1,0 +1,141 @@
+"""Stepper Synth Player's tests: songs (notes, MIDI files, Ocarina Hero songs), fitting songs to the motors, the
+player, and the settings file. No board, no sound: fakes stand in. Run: python test_synth.py"""
+import json
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import midi_out  # noqa: E402
+import songs     # noqa: E402
+import store     # noqa: E402
+
+
+def var(n):
+    out = [n & 0x7F]
+    while n > 127:
+        n >>= 7
+        out.insert(0, (n & 0x7F) | 0x80)
+    return bytes(out)
+
+
+def track(events):
+    return b'MTrk' + struct.pack('>I', len(events)) + events
+
+
+def test_notes():
+    assert songs.parse_notes('a+ F- D++ b-- A# . d^ d5') == ['A+', 'F-', 'D++', 'B--', 'A+', '.', 'D^', 'D^']
+    assert songs.parse_notes('A/0.5 f++/1.5 ./2 D/1') == ['A/0.5', 'F++/1.5', './2', 'D']
+    assert songs.parse_notes('A, Y + D-pad down, X + Stick up') == ['A', 'B-', 'D^++']
+    for bad in ('Q', 'A+++', 'A/0', '.'):
+        try:
+            songs.parse_notes(bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
+    assert songs.notes_events(songs.parse_notes('A B+/0.5'), 60) == [(0.0, 0x90, 69, 100), (0.9, 0x80, 69, 0),
+                                                                     (1.0, 0x90, 72, 100), (1.45, 0x80, 72, 0)]
+    assert len(songs.SONGS) == 12 and all(songs.parse_notes(n) for _name, n in songs.SONGS)
+    print('ok notes')
+
+
+def test_midi():
+    tempo = var(0) + bytes([0xFF, 0x51, 3]) + (500_000).to_bytes(3, 'big')
+    melody = var(0) + bytes([0xFF, 0x03, 6]) + b'MELODY' + var(0) + bytes([0x92, 69, 90]) + var(240) \
+        + bytes([0x82, 69, 0]) + var(0) + bytes([0x92, 71, 90]) + var(480) + bytes([0x82, 71, 0])
+    bass = tempo + var(0) + bytes([0x91, 40, 90]) + var(480) + bytes([0x81, 40, 0]) + var(0) + bytes([0x99, 36, 9])
+    mid = b'MThd' + struct.pack('>IHHH', 6, 1, 2, 480) + track(bass) + track(melody)
+    assert [label for _p, label in songs.midi_parts(mid)] == ['MELODY (channel 3): 2 notes', 'Track 1 (channel 2): 1 notes']
+    assert songs.midi_song(mid, (1, 2)) == ('A/0.5 B', 120)
+    assert songs.midi_events(mid, (1, 2)) == [(0.0, 0x92, 69, 100), (0.25, 0x82, 69, 0), (0.25, 0x92, 71, 100),
+                                              (0.75, 0x82, 71, 0)]
+    try:
+        songs.midi_song(b'nope')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('not MIDI')
+    print('ok midi')
+
+
+def test_ocarina_hero_folder():
+    root = Path(tempfile.mkdtemp())
+    folder = root / 'src' / 'core' / 'songs'
+    (folder / 'catalogue').mkdir(parents=True)
+    (folder / 'catalogue-index.ts').write_text('export const X = ' + json.dumps(
+        [{'id': 'catalogue-tune', 'title': 'Zelda: Tune', 'subtitle': 'Opening', 'tempoBpm': 139.9}]) + ';', 'utf-8')
+    (folder / 'catalogue' / 'catalogue-tune.json').write_text(json.dumps({
+        'melody': [{'midi': 81, 'startBeat': 0, 'durationBeats': 0.5}],
+        'fixedNotes': [{'pitch': 'A4', 'bend': 0, 'startBeat': 0}, {'pitch': 'B4', 'bend': 1, 'startBeat': 0.5}]}),
+        'utf-8')
+    listed = songs.ocarina_hero_list(root)
+    assert [(s['title'], s['bpm']) for s in listed] == [('Zelda: Tune', 140)]
+    assert songs.search_songs(listed, 'tune zelda') == listed and songs.search_songs(listed, 'nope') == []
+    assert songs.ocarina_hero_file(listed[0]['path']) == ('A/0.5 B+', [(81, 0.0, 0.5)])
+    shutil.rmtree(root)
+    print('ok ocarina hero folder')
+
+
+def test_steppers():
+    storms = songs.notes_events(songs.parse_notes('D F D^ D F D^'), 150)
+    played = [p for _t, st, p, _v in midi_out.for_steppers(storms) if st & 0xF0 == 0x90]
+    assert all(p in midi_out.STEPPER_CLEAN for p in played)
+    assert played[1] - played[0] == 3 and played[2] - played[0] == 12          # (moved as a whole: the tune kept)
+    late = midi_out.for_steppers([(0, 0x90, 60, 100), (0.5, 0x90, 62, 100), (0.6, 0x80, 60, 0), (1, 0x80, 62, 0)],
+                                 motors=1, clean=None)
+    assert [(t, st) for t, st, _p, _v in late] == [(0, 0x90), (0.5, 0x90), (1, 0x80)]
+    print('ok steppers')
+
+
+def test_player_stop():
+    class Port:
+        def __init__(self):
+            self.sent, self.silenced = [], 0
+
+        def send(self, status, a, b=0):
+            self.sent.append((status, a))
+
+        def silence(self):
+            self.silenced += 1
+    now, stop = [0.0], threading.Event()
+    port = Port()
+    midi_out.play(port, [(0, 0x91, 60, 100), (1.0, 0x81, 60, 0)], stop, clock=lambda: now[0],
+                  sleep=lambda w: now.__setitem__(0, now[0] + w))
+    assert port.sent == [(0x91, 60), (0x81, 60)] and port.silenced == 1
+    port = Port()
+    now[0] = 0.0
+    midi_out.play(port, [(0, 0x91, 60, 100), (2.0, 0x81, 60, 0)], stop, clock=lambda: now[0],
+                  sleep=lambda w: (now.__setitem__(0, now[0] + w), now[0] >= 0.5 and stop.set()))
+    assert port.sent == [(0x91, 60), (0x81, 60)] and port.silenced == 1        # (stopped: its note let go)
+    print('ok player stop')
+
+
+def test_store():
+    folder = Path(tempfile.mkdtemp())
+    old = store.SETTINGS, store.TOOLBOX
+    store.SETTINGS, store.TOOLBOX = folder / 'synth_settings.json', folder / 'toolbox_settings.json'
+    try:
+        assert store.load_settings() == {}
+        store.TOOLBOX.write_text(json.dumps({'ocarina_songs': [{'name': 'Tune', 'notes': 'A'}]}), 'utf-8')
+        doc = store.load_settings()
+        assert doc['ocarina_songs'][0]['name'] == 'Tune'
+        store.save_settings({**doc, 'stepper_baud': 115200})                   # (the toolbox's songs not copied)
+        assert json.loads(store.SETTINGS.read_text('utf-8')) == {'stepper_baud': 115200}
+        assert json.loads(store.TOOLBOX.read_text('utf-8'))['ocarina_songs'][0]['name'] == 'Tune'
+    finally:
+        store.SETTINGS, store.TOOLBOX = old
+        shutil.rmtree(folder)
+    print('ok store')
+
+
+if __name__ == '__main__':
+    test_notes()
+    test_midi()
+    test_ocarina_hero_folder()
+    test_steppers()
+    test_player_stop()
+    test_store()
+    print('all stepper synth tests passed')

@@ -1,0 +1,22 @@
+Stepper Synth firmware
+======================
+StepperSynth/StepperSynth.ino plays MIDI notes on up to four stepper motors: an Arduino Uno with a CNC Shield V3 and
+DRV8825 (or A4988) drivers. MIDI channel 1 is the Y motor, 2 is X, 3 is A, 4 is Z (change STEP_PIN / DIR_PIN to
+move them). Serial MIDI at 115200 baud: Stepper Synth Player talks to it straight over USB.
+
+UPLOADING
+  1. Arduino IDE > Library Manager: install "MIDI Library" (by Francois Best / FortySevenEffects).
+  2. Open StepperSynth.ino. Tools > Board: Arduino Uno. Tools > Port: the board's COM port.
+  3. Close Stepper Synth Player (only one program can use the port), then Upload.
+
+SETTINGS (top of the sketch)
+  MICROSTEPS   set it to the drivers' microstep jumpers: 1 = none, 2 = M0 (DRV8825) / MS1 (A4988) on, 4 = the
+               second one, 8 = the first two. Half steps usually run smoother; all four drivers must match.
+  STALL_NOTES  notes your motors shake on: on those a motor buzzes back and forth instead of turning. Play the
+               scale (C2 to B5) and listen, or measure it, then list the rough notes here.
+
+Current limit (DRV8825): current = 2 x Vref. Keep it at or under your motors' rating; a little under (about 1 A for
+1.5 A motors) is quieter and cooler.
+
+Ideas from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument and David Scholten's MIDI Synth (stall mode).
+This sketch is written from scratch and is MIT licensed, like the rest of this repository.
