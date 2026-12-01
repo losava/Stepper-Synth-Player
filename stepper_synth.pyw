@@ -106,6 +106,10 @@ class Look(ttk.Frame):
 def main():
     root = tk.Tk()
     root.title(TITLE)
+    try:
+        root.iconphoto(True, tk.PhotoImage(master=root, file=str(Path(__file__).resolve().parent / 'icon.png')))
+    except tk.TclError:
+        pass                                # (no icon.png: Python's own icon)
     theme.load(store.load_settings())       # (theme.load on its own reads Link's Tool Box's settings)
     theme.apply(root, reload=False)
     root.configure(background=theme.BG)

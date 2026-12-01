@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PYTHON = HERE.parent / 'python'
 OUT = HERE / 'share' / 'Stepper Synth Player.zip'
-APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py')
+APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'icon.png', 'icon.ico')
 SKIP_PY = ('Lib', '__pycache__')        # (Lib holds only site-packages, which this app never imports)
 BAT = '''@echo off
 rem Opens Stepper Synth Player with the Python in this folder.
