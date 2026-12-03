@@ -4,8 +4,8 @@
 //
 // Music box: songs stored on the board (songs.h, written by Stepper Synth Player's "Put my songs on the board") play
 // with no computer. A random song starts BOOT_MS after the board starts, so a button on the shield's E-STOP pins
-// (they restart the board) plays a new random song on each press. A button from BUTTON_PIN to GND works too: press
-// for a random song, hold for a second to stop. Each song plays once before any repeats, and when one ends the next
+// (they restart the board) plays a new random song on each press. A button from BUTTON_PIN to GND does more, at
+// once: tap for the next random song, double tap for the previous one, hold for a second to stop. Each song plays once before any repeats, and when one ends the next
 // random one follows. MIDI from the computer stops a stored song and takes over.
 //
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
@@ -21,6 +21,7 @@
 #define BAUD 115200           // serial MIDI speed
 #define BUTTON_PIN 9          // the music box button, to GND (CNC Shield V3: the X- endstop pin)
 #define HOLD_MS 1000          // holding the button this long stops the song
+#define DOUBLE_MS 350         // a second tap within this long: the previous song
 #define GAP_MS 1500           // the pause between two stored songs
 #define BOOT_MS 300           // after a restart (power on, E-STOP), a random song starts unless MIDI comes first
                               // (Stepper Synth Player sends a byte every 0.1 s while the board restarts)
@@ -220,9 +221,22 @@ void playSong()
   }
 }
 
+// The previous song: the one before it in this round's shuffle (the first of a round plays again).
+void previousSong()
+{
+  if (SONG_COUNT == 0 || eeprom_read_byte((uint8_t *)EE_MAGIC) != 0xA7) return;
+  byte next = eeprom_read_byte((uint8_t *)EE_NEXT);   // (the song playing is bag[next - 1])
+  if (next >= 2) next--;
+  if (next < 1 || next > SONG_COUNT) return;
+  shuffle(eeprom_read_word((uint16_t *)EE_ROUND));
+  eeprom_update_byte((uint8_t *)EE_NEXT, next);
+  startSong(bag[next - 1], 0);
+}
+
 bool down;                    // the button, debounced
 bool held;                    // this press already stopped the song
-unsigned long changed, pressed;
+byte taps;                    // quick presses so far (1: next song, 2: previous song)
+unsigned long changed, pressed, released;
 
 void readButton()
 {
@@ -233,9 +247,14 @@ void readButton()
   {
     down = now;
     if (down) { pressed = t; held = false; }
-    else if (!held) randomSong(0);
+    else if (!held) { taps++; released = t; }
   }
-  if (down && !held && t - pressed >= HOLD_MS) { held = true; stopSong(); }
+  if (down && !held && t - pressed >= HOLD_MS) { held = true; taps = 0; stopSong(); }
+  if (taps && !down && t - released > DOUBLE_MS)      // (no second tap came: act on what came)
+  {
+    if (taps >= 2) previousSong(); else randomSong(0);
+    taps = 0;
+  }
 }
 
 void setup()

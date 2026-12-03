@@ -7,13 +7,14 @@ It is set for half steps (MICROSTEPS 2: the M0 jumper in under each driver).
 
 MUSIC BOX (no computer needed)
   Songs can live on the board: in Stepper Synth Player, pick the board's COM port and press "Put my songs on the
-  board...". It puts a random set of Your MIDI songs that fits (about 150 short ones) into songs.h, compiles the
+  board...". Pick songs from Your MIDI songs (it starts with a random set that fits, full MIDI songs first; a line
+  shows the space they take and whether they fit), and it puts them into songs.h, compiles the
   sketch and uploads it (it needs the Arduino IDE installed, for its compiler and uploader). songs.h holds your own
   songs: it is never shared or put in the repository.
   The button: a push button on the shield's E-STOP pins. They restart the board, and a random song starts about a second
   after every start (each song plays once before any repeats; when one ends, another random one follows), so each
-  press plays a new random song. Unplug the power to stop. (A button from pin D9, the X- endstop pin, to GND works
-  too: press for a random song, hold for a second to stop.) Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does
+  press plays a new random song. Unplug the power to stop. (A button on the X- endstop pins, D9 and GND, does more
+  and at once: tap for the next random song, double tap for the previous one, hold for a second to stop.) Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does
   not power it. MIDI from the computer still plays and stops a stored song.
 
 UPLOADING BY HAND

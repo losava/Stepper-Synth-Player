@@ -105,6 +105,93 @@ def ask_ocarina_hero(parent, actions):
     return out.get('v')
 
 
+def pick_board_songs(parent, songs, room, chosen, random_set):
+    """A window to pick the songs for the board. songs [(name, bytes, full)]: click a song to pick it or take it off;
+    the line under the list shows the space they take of room and whether they fit, and greys out songs too big for
+    the space left. chosen: the indexes picked at first; random_set() gives another random set's indexes.
+    Returns the picked indexes, or None when closed."""
+    import board
+    win = tk.Toplevel(parent)
+    win.title('Put songs on the board')
+    win.transient(parent.winfo_toplevel())
+    win.configure(background=theme.BG)
+    frm = ttk.Frame(win, padding=(16, 14))
+    frm.pack(fill='both', expand=True)
+    ttk.Label(frm, text='Click songs to put them on the board (click again to take one off). Full = a whole MIDI '
+              'file, short = a melody.', foreground=theme.MUTED).pack(anchor='w')
+    ttk.Label(frm, text='Search').pack(anchor='w', pady=(8, 0))
+    text = tk.StringVar()
+    entry = ttk.Entry(frm, textvariable=text, width=60)
+    entry.pack(fill='x', pady=(4, 8))
+    box = tk.Listbox(frm, height=18, width=70, activestyle='none', exportselection=False, selectmode='multiple',
+                     background=theme.PANEL, foreground=theme.TEXT, selectbackground=theme.SELECT,
+                     selectforeground=theme.TEXT, highlightthickness=0, borderwidth=0, font=theme.FONT)
+    box.pack(fill='both', expand=True, pady=(4, 8))
+    meter = ttk.Label(frm, text='', font=(theme.FAMILY, 10, 'bold'))
+    meter.pack(anchor='w')
+    hint = ttk.Label(frm, text='', foreground=theme.MUTED)
+    hint.pack(anchor='w', pady=(2, 8))
+    picked, shown = set(chosen), []
+    kb = lambda n: f'{n / 1024:.1f} KB'
+
+    def measure(*_):
+        used = board.cost([songs[i][:2] for i in picked])
+        left = room - used
+        n_full = sum(songs[i][2] for i in picked)
+        if left >= 0:
+            meter.configure(text=f'{len(picked)} songs ({n_full} full, {len(picked) - n_full} short): {kb(used)} of '
+                            f'{kb(room)}. Fits, {kb(left)} left.', foreground=theme.GOLD)
+        else:
+            meter.configure(text=f'{len(picked)} songs: {kb(used)} of {kb(room)}. Too big: take off {kb(-left)}.',
+                            foreground=theme.ERROR)
+        for k, i in enumerate(shown):                 # (grey: a song that would not fit in the space left)
+            too_big = i not in picked and len(songs[i][1]) + 4 > left
+            box.itemconfigure(k, foreground=theme.DIM if too_big else theme.TEXT)
+        hint.configure(text=f'Showing {len(shown)} of {len(songs)} songs. Grey ones are too big for the space left.'
+                       + (f' At most {board.MAX_SONGS} songs.' if len(picked) > board.MAX_SONGS else ''))
+        go.configure(state='normal' if picked and left >= 0 and len(picked) <= board.MAX_SONGS else 'disabled')
+
+    def refresh(*_):
+        words = text.get().lower().split()
+        shown[:] = [i for i, s in enumerate(songs) if all(w in s[0].lower() for w in words)]
+        box.delete(0, 'end')
+        for k, i in enumerate(shown):
+            name, data, full = songs[i]
+            box.insert('end', f'{name}  ·  {kb(len(data) + 4)}  ·  {"full" if full else "short"}')
+            if i in picked:
+                box.selection_set(k)
+        measure()
+
+    def clicked(_e=None):
+        sel = {shown[k] for k in box.curselection()}
+        picked.difference_update(set(shown) - sel)
+        picked.update(sel)
+        measure()
+
+    def again(new):
+        picked.clear()
+        picked.update(new)
+        refresh()
+    out = {}
+    row = ttk.Frame(frm)
+    row.pack(fill='x')
+    ttk.Button(row, text='Cancel', command=win.destroy).pack(side='right')
+    go = ttk.Button(row, text='Put on the board', command=lambda: (out.setdefault('v', sorted(picked)), win.destroy()))
+    go.pack(side='right', padx=(0, 6))
+    ttk.Button(row, text='Clear', command=lambda: again(())).pack(side='left')
+    ttk.Button(row, text='Random set (full songs first)', command=lambda: again(random_set())).pack(side='left',
+                                                                                                    padx=(6, 0))
+    text.trace_add('write', refresh)
+    box.bind('<<ListboxSelect>>', clicked)
+    win.bind('<Escape>', lambda _e: win.destroy())
+    refresh()
+    theme.center(win, parent.winfo_toplevel())
+    entry.focus_set()
+    win.grab_set()
+    parent.wait_window(win)
+    return out.get('v')
+
+
 def _keep_setting(key, value):
     settings = prefs.load_settings()
     if settings.get(key) != value:
@@ -321,8 +408,9 @@ class Page(ttk.Frame):
         return music.midi_events(path.read_bytes(), None if kept in (None, 'all') else tuple(kept))
 
     def to_board(self):
-        """Put my songs on the board...: a random set of Your MIDI songs that fits, written into the firmware, which is
-        compiled and uploaded to the board's COM port."""
+        """Put my songs on the board...: pick songs from Your MIDI songs (a random set that fits to start with, full
+        MIDI songs first) with the space they take shown; they are written into the firmware, which is compiled and
+        uploaded to the board's COM port."""
         from tkinter import messagebox
         try:
             import board
@@ -335,27 +423,32 @@ class Page(ttk.Frame):
         if board is None or not board.SKETCH.is_dir():
             self.note.configure(text='The firmware folder is not here: use Stepper Synth Player (it comes with it).')
             return
-        made, full, bad = [], [], 0            # (full: MIDI files, which go on first; made: Ocarina Hero melodies)
+        songs, bad = [], 0                     # (name, bytes, full: a MIDI file, which a random set puts on first)
         for row in self.songs():
             try:
-                song = (row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row))))
+                songs.append((row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row))),
+                              Path(row['path']).suffix.lower() != '.json'))
             except (OSError, ValueError, KeyError):
                 bad += 1
-                continue
-            (made if Path(row['path']).suffix.lower() == '.json' else full).append(song)
-        picked = board.pack(made, first=full)
-        made += full
-        if not picked:
+        if not songs:
             self.note.configure(text='No songs to put on the board: add some under Your MIDI songs first.')
             return
-        n_full = sum(song in full for song in picked)
-        fit = (f'All {len(picked)} of your songs fit.' if len(picked) == len(made) else
-               f'{len(picked)} of your {len(made)} songs fit: {n_full} full MIDI songs first, then '
-               f'{len(picked) - n_full} short ones in the room left; a random set (each time you do this, another).')
-        if not messagebox.askyesno('Put my songs on the board', f'{fit}\n\nThis replaces the sketch on the board at '
-                                   f'{target[1]} with Stepper Synth Player\'s firmware and these songs. Then a button '
-                                   'from pin D9 (X-) to GND plays a random song; hold it for a second to stop. MIDI '
-                                   'from this app still plays too.\n\nGo ahead?', parent=self):
+
+        def random_set():
+            index = {id(s): i for i, s in enumerate(songs)}
+            full = [s for s in songs if s[2]]
+            short = [s for s in songs if not s[2]]
+            return [index[id(s)] for s in board.pack(short, first=full)]
+        chosen = pick_board_songs(self, songs, board.ROOM, random_set(), random_set)
+        if not chosen:
+            return
+        picked = [songs[i][:2] for i in chosen]
+        if not messagebox.askyesno('Put songs on the board', f'Put these {len(picked)} songs on the board at '
+                                   f'{target[1]}?\n\nThis replaces the sketch on the board with Stepper Synth Player\'s '
+                                   'firmware and these songs. A button on the shield\'s E-STOP pins plays a new random '
+                                   'song on each press; on the X- pins (D9): tap for the next random song, double tap '
+                                   'for the previous one, hold to stop. MIDI from this app still plays too.',
+                                   parent=self):
             return
         self.stop()
         self.note.configure(text=f'Putting {len(picked)} songs on the board at {target[1]}... (about half a minute)')

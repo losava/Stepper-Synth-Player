@@ -167,6 +167,9 @@ def test_music_box():
     big = [('big', bytes(500))]
     picked = board.pack(many, room=1000, first=big)                       # (the full song first, short ones after)
     assert picked[0][0] == 'big' and len(picked) == 5
+    assert board.cost(picked) == 2 + 504 + 4 * 104
+    three = board.pack([('a', bytes(10), False)], first=[('b', bytes(10), True)])   # (extra fields kept)
+    assert sorted(three) == [('a', bytes(10), False), ('b', bytes(10), True)]
     h = board.header([('One', b''), ('Two', b'')])
     assert '#define SONG_COUNT 2' in h and '{0, 2, 3}' in h and '1, 2, 3,' in h
     try:

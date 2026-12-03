@@ -11,7 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SKETCH = next((d / 'firmware' / 'StepperSynth' for d in (HERE, HERE.parent) if (d / 'firmware').is_dir()),
               HERE / 'firmware' / 'StepperSynth')       # (the repository, or the zip: app/ and firmware/ side by side)
-ROOM = 32256 - 7600           # (an Uno's flash less its bootloader, less the sketch: about 7300 bytes with songs)
+ROOM = 32256 - 7900           # (an Uno's flash less its bootloader, less the sketch: about 7550 bytes with songs)
 MAX_SONGS = 255               # (the sketch shuffles them in a byte each)
 OFF = 63                      # (the event code for "that motor stops")
 ARDUINO = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Arduino15' / 'packages' / 'arduino'
@@ -40,6 +40,11 @@ def song_bytes(events):
     return bytes(out)
 
 
+def cost(songs):
+    """The board space songs [(name, bytes)] take: each its bytes and 4 (2 for where it starts, and a little code)."""
+    return 2 + sum(len(d) + 4 for _n, d in songs)
+
+
 def pack(songs, room=ROOM, rng=random, first=()):
     """songs [(name, bytes)]: a random set of them that fits the board (all when they fit). first: songs that go on
     before them (the full MIDI songs), also in a random order; songs fill the room they leave. Each song costs its
@@ -49,10 +54,10 @@ def pack(songs, room=ROOM, rng=random, first=()):
     rng.shuffle(rest)
     order += rest
     picked, used = [], 2
-    for name, data in order:
-        if len(picked) < MAX_SONGS and used + len(data) + 4 <= room:
-            picked.append((name, data))
-            used += len(data) + 4
+    for song in order:                       # (song: (name, bytes, ...): returned as given)
+        if len(picked) < MAX_SONGS and used + len(song[1]) + 4 <= room:
+            picked.append(song)
+            used += len(song[1]) + 4
     return picked
 
 
