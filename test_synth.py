@@ -170,8 +170,11 @@ def test_music_box():
     assert board.cost(picked) == 2 + 504 + 4 * 104
     three = board.pack([('a', bytes(10), False)], first=[('b', bytes(10), True)])   # (extra fields kept)
     assert sorted(three) == [('a', bytes(10), False), ('b', bytes(10), True)]
+    fin = read_song(board.FINALE)                                       # (the finale: all four motors, clean notes)
+    assert {m for _t, m, _n in fin} == {0, 1, 2, 3} and all(n in midi_out.STEPPER_CLEAN for _t, _m, n in fin if n)
+    assert fin[-1][2] is None and 2000 < fin[-1][0] < 4000              # (ends with notes off, under 4 seconds)
     h = board.header([('One', b''), ('Two', b'')])
-    assert '#define SONG_COUNT 2' in h and '{0, 2, 3}' in h and '1, 2, 3,' in h
+    assert '#define SONG_COUNT 2' in h and '{0, 2, 3}' in h and '1, 2, 3,' in h and 'FINALE_DATA' in h
     try:
         board.tools()
     except FileNotFoundError:

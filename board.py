@@ -61,8 +61,30 @@ def pack(songs, room=ROOM, rng=random, first=()):
     return picked
 
 
+def finale_events():
+    """The finale when every song on the board has played: all four motors chirping like birds (three quick bursts of
+    trills, each motor between two notes a tone apart), then a closing chord. Clean notes only."""
+    trills = ((79, 81), (74, 76), (67, 69), (60, 62))            # (motor 0-3: the two notes it trills between)
+    events, t = [], 0.0
+    for burst in range(3):
+        for k in range(10):
+            for m, (a, b) in enumerate(trills):
+                events.append((t, 0x90 | m, b if k % 2 else a, 100))
+            t += 0.045
+        events += [(t, 0x80 | m, 0, 0) for m in range(4)]
+        t += 0.16 if burst < 2 else 0.25
+    events += [(t, 0x90 | m, n, 100) for m, n in enumerate((79, 74, 67, 60))]
+    t += 0.9
+    events += [(t, 0x80 | m, 0, 0) for m in range(4)]
+    return events
+
+
+FINALE = song_bytes(finale_events())
+ROOM -= len(FINALE) + 4                  # (the finale is stored next to the songs)
+
+
 def header(songs):
-    """songs.h for the sketch: SONG_COUNT, SONG_START and SONG_DATA (in flash)."""
+    """songs.h for the sketch: SONG_COUNT, SONG_START, SONG_DATA and the finale, FINALE_DATA (in flash)."""
     starts, at = [], 0
     for _name, data in songs:
         starts.append(at)
@@ -75,6 +97,8 @@ def header(songs):
               'const unsigned int SONG_START[] PROGMEM = {' + ', '.join(map(str, starts)) + '};',
               'const byte SONG_DATA[] PROGMEM = {']
     lines += ['  ' + ', '.join(map(str, blob[i:i + 24])) + ',' for i in range(0, len(blob), 24)]
+    lines += ['};', f'#define FINALE_LEN {len(FINALE)}', 'const byte FINALE_DATA[] PROGMEM = {']
+    lines += ['  ' + ', '.join(map(str, FINALE[i:i + 24])) + ',' for i in range(0, len(FINALE), 24)]
     lines += ['};', '']
     return '\n'.join(lines)
 

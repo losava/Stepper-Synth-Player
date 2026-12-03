@@ -12,8 +12,9 @@ MUSIC BOX (no computer needed)
   sketch and uploads it (it needs the Arduino IDE installed, for its compiler and uploader). songs.h holds your own
   songs: it is never shared or put in the repository.
   The button: a push button on the X- endstop pins (D9 and GND). Tap for the next random song (each song plays once
-  before any repeats; when one ends, another random one follows), double tap for the previous one, hold for a second
-  to stop. The reset or E-STOP button just restarts the board, which then stays quiet until the button is pressed.
+  before any repeats; when one ends, another random one follows), double tap for the previous one, triple tap to
+  play on and on, hold for a second to stop. When every song has played, all four motors play a short finale of
+  bird-like chirps and it stops; after a triple tap it starts a new round instead, until you hold the button. The reset or E-STOP button just restarts the board, which then stays quiet until the button is pressed.
   Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does not
   power it. MIDI from the computer still plays and stops a stored song.
 

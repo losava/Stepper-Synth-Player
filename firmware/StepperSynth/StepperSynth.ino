@@ -4,9 +4,11 @@
 //
 // Music box: songs stored on the board (songs.h, written by Stepper Synth Player's "Put my songs on the board") play
 // with no computer. A button from BUTTON_PIN to GND: tap for the next random song, double tap for the previous one,
-// hold for a second to stop. Each song plays once before any repeats, and when one ends the next random one follows.
-// A restart (power on, the reset or E-STOP button) stays quiet until the button is pressed. MIDI from the computer
-// stops a stored song and takes over.
+// triple tap to play on and on, hold for a second to stop. Each song plays once before any repeats, and when one ends
+// the next random one follows. When every song has played, all four motors play a short finale of bird-like chirps
+// (FINALE_DATA, written by the app like the songs) and it stops, unless a triple tap set it playing on and on (then
+// a new round starts; holding or a restart ends that). A restart (power on, the reset or E-STOP button) stays quiet
+// until the button is pressed. MIDI from the computer stops a stored song and takes over.
 //
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
 // "stall mode" (a motor buzzing back and forth on notes that make it shake) from David Scholten's MIDI Synth. This file
@@ -46,6 +48,10 @@ const byte DIR_PIN[5] = {0, 6, 5, 13, 7};
 #define SONG_COUNT 0
 const byte SONG_DATA[] PROGMEM = {0};
 const unsigned int SONG_START[] PROGMEM = {0};
+#endif
+#ifndef FINALE_LEN
+#define FINALE_LEN 0
+const byte FINALE_DATA[] PROGMEM = {0};
 #endif
 
 // -- each motor's state (index 1-4) -----------------------------------------------------------------------------------
@@ -129,8 +135,11 @@ void midiByte(byte b)
 }
 
 // -- the music box ---------------------------------------------------------------------------------------------------
-int song = -1;                // the stored song playing, -1: none
-unsigned int pos, songEnd;    // where it is in SONG_DATA
+#define FINALE -2
+int song = -1;                // the stored song playing, -1: none, FINALE: the finale
+const byte *data = SONG_DATA; // what is playing: SONG_DATA or FINALE_DATA
+unsigned int pos, songEnd;    // where it is in data
+bool onAndOn;                 // a triple tap: new rounds instead of the finale
 unsigned long due;            // when its next event is due (millis)
 // The shuffle lives in EEPROM, so it carries on across restarts and power-offs: each round
 // shuffles the songs with that round's seed, and every song plays once before any repeats.
@@ -148,7 +157,7 @@ void readDelay()
 {
   unsigned long ms = 0;
   byte b;
-  do { b = pgm_read_byte(&SONG_DATA[pos++]); ms = (ms << 7) | (b & 0x7F); } while (b & 0x80);
+  do { b = pgm_read_byte(&data[pos++]); ms = (ms << 7) | (b & 0x7F); } while (b & 0x80);
   due += ms;
 }
 
@@ -156,6 +165,7 @@ void startSong(int s, unsigned long wait)
 {
   allOff();
   song = s;
+  data = SONG_DATA;
   pos = pgm_read_word(&SONG_START[s]);
   songEnd = pgm_read_word(&SONG_START[s + 1]);
   due = millis() + wait;
@@ -206,12 +216,30 @@ void stopSong()
   allOff();
 }
 
+void startFinale(unsigned long wait)
+{
+  allOff();
+  song = FINALE;
+  data = FINALE_DATA;
+  pos = 0;
+  songEnd = FINALE_LEN;
+  due = millis() + wait;
+  readDelay();
+}
+
 void playSong()
 {
-  while (song >= 0 && (long)(millis() - due) >= 0)
+  while (song != -1 && (long)(millis() - due) >= 0)
   {
-    if (pos >= songEnd) { randomSong(GAP_MS); return; }
-    byte e = pgm_read_byte(&SONG_DATA[pos++]);
+    if (pos >= songEnd)
+    {
+      bool allPlayed = eeprom_read_byte((uint8_t *)EE_NEXT) >= SONG_COUNT;
+      if (song == FINALE) stopSong();                 // (then quiet until the next tap: a new round)
+      else if (allPlayed && FINALE_LEN && !onAndOn) startFinale(GAP_MS);
+      else randomSong(GAP_MS);
+      return;
+    }
+    byte e = pgm_read_byte(&data[pos++]);
     byte m = (e >> 6) + 1, code = e & 0x3F;
     if (code == 63) { on[m] = false; updateEnable(); }
     else noteOn(m, 36 + code, 100);
@@ -233,7 +261,7 @@ void previousSong()
 
 bool down;                    // the button, debounced
 bool held;                    // this press already stopped the song
-byte taps;                    // quick presses so far (1: next song, 2: previous song)
+byte taps;                    // quick presses so far (1: next song, 2: previous song, 3: on and on)
 unsigned long changed, pressed, released;
 
 void readButton()
@@ -247,10 +275,12 @@ void readButton()
     if (down) { pressed = t; held = false; }
     else if (!held) { taps++; released = t; }
   }
-  if (down && !held && t - pressed >= HOLD_MS) { held = true; taps = 0; stopSong(); }
+  if (down && !held && t - pressed >= HOLD_MS) { held = true; taps = 0; onAndOn = false; stopSong(); }
   if (taps && !down && t - released > DOUBLE_MS)      // (no second tap came: act on what came)
   {
-    if (taps >= 2) previousSong(); else randomSong(0);
+    if (taps >= 3) { onAndOn = true; randomSong(0); }
+    else if (taps == 2) previousSong();
+    else randomSong(0);
     taps = 0;
   }
 }
@@ -274,7 +304,7 @@ void loop()
 {
   while (Serial.available())
   {
-    if (song >= 0) stopSong();                        // (the computer takes over)
+    if (song != -1) stopSong();                       // (the computer takes over)
     midiByte(Serial.read());
   }
   readButton();
