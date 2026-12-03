@@ -105,10 +105,13 @@ def ask_ocarina_hero(parent, actions):
     return out.get('v')
 
 
+SIZE_SORTS = ('List order', 'Smallest first', 'Largest first', 'A to Z')
+
+
 def pick_board_songs(parent, songs, room, chosen, random_set):
     """A window to pick the songs for the board. songs [(name, bytes, full)]: click a song to pick it or take it off;
     the line under the list shows the space they take of room and whether they fit, and greys out songs too big for
-    the space left. chosen: the indexes picked at first; random_set() gives another random set's indexes.
+    the space left. Sort by size or name; "Smallest first" picks the most songs that fit. chosen: the indexes picked at first; random_set() gives another random set's indexes.
     Returns the picked indexes, or None when closed."""
     import board
     win = tk.Toplevel(parent)
@@ -119,10 +122,16 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
     frm.pack(fill='both', expand=True)
     ttk.Label(frm, text='Click songs to put them on the board (click again to take one off). Full = a whole MIDI '
               'file, short = a melody.', foreground=theme.MUTED).pack(anchor='w')
-    ttk.Label(frm, text='Search').pack(anchor='w', pady=(8, 0))
+    top = ttk.Frame(frm)
+    top.pack(fill='x', pady=(8, 8))
+    ttk.Label(top, text='Search').pack(side='left')
     text = tk.StringVar()
-    entry = ttk.Entry(frm, textvariable=text, width=60)
-    entry.pack(fill='x', pady=(4, 8))
+    entry = ttk.Entry(top, textvariable=text, width=40)
+    entry.pack(side='left', fill='x', expand=True, padx=(6, 12))
+    ttk.Label(top, text='Sort').pack(side='left')
+    order = tk.StringVar(value=SIZE_SORTS[0])
+    sort_box = ttk.Combobox(top, textvariable=order, values=SIZE_SORTS, state='readonly', width=16)
+    sort_box.pack(side='left', padx=(6, 0))
     box = tk.Listbox(frm, height=18, width=70, activestyle='none', exportselection=False, selectmode='multiple',
                      background=theme.PANEL, foreground=theme.TEXT, selectbackground=theme.SELECT,
                      selectforeground=theme.TEXT, highlightthickness=0, borderwidth=0, font=theme.FONT)
@@ -133,6 +142,7 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
     hint.pack(anchor='w', pady=(2, 8))
     picked, shown = set(chosen), []
     kb = lambda n: f'{n / 1024:.1f} KB'
+    size = lambda n: f'{n} bytes' if n < 1024 else kb(n)
 
     def measure(*_):
         used = board.cost([songs[i][:2] for i in picked])
@@ -154,10 +164,17 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
     def refresh(*_):
         words = text.get().lower().split()
         shown[:] = [i for i, s in enumerate(songs) if all(w in s[0].lower() for w in words)]
+        how = order.get()
+        if how == 'Smallest first':
+            shown.sort(key=lambda i: len(songs[i][1]))
+        elif how == 'Largest first':
+            shown.sort(key=lambda i: -len(songs[i][1]))
+        elif how == 'A to Z':
+            shown.sort(key=lambda i: songs[i][0].lower())
         box.delete(0, 'end')
         for k, i in enumerate(shown):
             name, data, full = songs[i]
-            box.insert('end', f'{name}  ·  {kb(len(data) + 4)}  ·  {"full" if full else "short"}')
+            box.insert('end', f'{name}  ·  {size(len(data) + 4)}  ·  {"full" if full else "short"}')
             if i in picked:
                 box.selection_set(k)
         measure()
@@ -181,7 +198,19 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
     ttk.Button(row, text='Clear', command=lambda: again(())).pack(side='left')
     ttk.Button(row, text='Random set (full songs first)', command=lambda: again(random_set())).pack(side='left',
                                                                                                     padx=(6, 0))
+    ttk.Button(row, text='Smallest first (the most songs)', command=lambda: again(smallest_first())).pack(
+        side='left', padx=(6, 0))
+
+    def smallest_first():
+        """As many songs as fit: the smallest ones, so the most songs (shorter ones first)."""
+        out_, used = [], 2
+        for i in sorted(range(len(songs)), key=lambda i: len(songs[i][1])):
+            if songs[i][1] and len(out_) < board.MAX_SONGS and used + len(songs[i][1]) + 4 <= room:
+                out_.append(i)
+                used += len(songs[i][1]) + 4
+        return out_
     text.trace_add('write', refresh)
+    sort_box.bind('<<ComboboxSelected>>', refresh)
     box.bind('<<ListboxSelect>>', clicked)
     win.bind('<Escape>', lambda _e: win.destroy())
     refresh()
