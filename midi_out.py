@@ -131,6 +131,13 @@ class SerialPort:
         done = ctypes.c_ulong()
         self._k.WriteFile(self._handle, data, len(data), ctypes.byref(done), None)
 
+    def ping(self):
+        """One "active sensing" byte: the board's sketch ignores it, but it tells the music box firmware a computer
+        is here, so it doesn't start a stored song after the restart that opening the port causes."""
+        import ctypes
+        done = ctypes.c_ulong()
+        self._k.WriteFile(self._handle, bytes([0xFE]), 1, ctypes.byref(done), None)
+
     def silence(self):
         for channel in range(16):
             self.send(0xB0 | channel, 123, 0)
@@ -242,7 +249,11 @@ def play_in_background(target, events, done=None):
         try:
             port, ready = open_output(target)
             try:
-                if not stop.wait(ready):
+                end = time.perf_counter() + ready
+                while ready and not stop.is_set() and time.perf_counter() < end:
+                    port.ping()                                   # (the board restarting: tell it we're here)
+                    stop.wait(0.1)
+                if not stop.is_set():
                     play(port, events, stop)
             finally:
                 port.close()

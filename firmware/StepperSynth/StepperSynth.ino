@@ -22,7 +22,8 @@
 #define BUTTON_PIN 9          // the music box button, to GND (CNC Shield V3: the X- endstop pin)
 #define HOLD_MS 1000          // holding the button this long stops the song
 #define GAP_MS 1500           // the pause between two stored songs
-#define BOOT_MS 3000          // after a restart (power on, E-STOP), a random song starts unless MIDI comes first
+#define BOOT_MS 300           // after a restart (power on, E-STOP), a random song starts unless MIDI comes first
+                              // (Stepper Synth Player sends a byte every 0.1 s while the board restarts)
 
 // Notes (MIDI numbers) played in stall mode: the motor turns the other way every step, so it buzzes in place
 // instead of shaking. Fill in the notes your motors shake on (Stepper Synth Player's scale test finds them).
