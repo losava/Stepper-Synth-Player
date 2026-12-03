@@ -40,11 +40,14 @@ def song_bytes(events):
     return bytes(out)
 
 
-def pack(songs, room=ROOM, rng=random):
-    """songs [(name, bytes)]: a random set of them that fits the board (all when they fit), in a random order.
-    Each song costs its bytes and 4 (2 for where it starts, and a little code)."""
-    order = [s for s in songs if s[1]]
+def pack(songs, room=ROOM, rng=random, first=()):
+    """songs [(name, bytes)]: a random set of them that fits the board (all when they fit). first: songs that go on
+    before them (the full MIDI songs), also in a random order; songs fill the room they leave. Each song costs its
+    bytes and 4 (2 for where it starts, and a little code). (The board shuffles them itself.)"""
+    order, rest = [s for s in first if s[1]], [s for s in songs if s[1]]
     rng.shuffle(order)
+    rng.shuffle(rest)
+    order += rest
     picked, used = [], 2
     for name, data in order:
         if len(picked) < MAX_SONGS and used + len(data) + 4 <= room:

@@ -335,19 +335,23 @@ class Page(ttk.Frame):
         if board is None or not board.SKETCH.is_dir():
             self.note.configure(text='The firmware folder is not here: use Stepper Synth Player (it comes with it).')
             return
-        rows, made, bad = self.songs(), [], 0
-        for row in rows:
+        made, full, bad = [], [], 0            # (full: MIDI files, which go on first; made: Ocarina Hero melodies)
+        for row in self.songs():
             try:
-                made.append((row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row)))))
+                song = (row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row))))
             except (OSError, ValueError, KeyError):
                 bad += 1
-        picked = board.pack(made)
+                continue
+            (made if Path(row['path']).suffix.lower() == '.json' else full).append(song)
+        picked = board.pack(made, first=full)
+        made += full
         if not picked:
             self.note.configure(text='No songs to put on the board: add some under Your MIDI songs first.')
             return
+        n_full = sum(song in full for song in picked)
         fit = (f'All {len(picked)} of your songs fit.' if len(picked) == len(made) else
-               f'{len(picked)} of your {len(made)} songs fit; a random set of them goes on (each time you do this, '
-               'another set).')
+               f'{len(picked)} of your {len(made)} songs fit: {n_full} full MIDI songs first, then '
+               f'{len(picked) - n_full} short ones in the room left; a random set (each time you do this, another).')
         if not messagebox.askyesno('Put my songs on the board', f'{fit}\n\nThis replaces the sketch on the board at '
                                    f'{target[1]} with Stepper Synth Player\'s firmware and these songs. Then a button '
                                    'from pin D9 (X-) to GND plays a random song; hold it for a second to stop. MIDI '
