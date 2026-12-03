@@ -11,11 +11,11 @@ MUSIC BOX (no computer needed)
   shows the space they take and whether they fit), and it puts them into songs.h, compiles the
   sketch and uploads it (it needs the Arduino IDE installed, for its compiler and uploader). songs.h holds your own
   songs: it is never shared or put in the repository.
-  The button: a push button on the shield's E-STOP pins. They restart the board, and a random song starts about a second
-  after every start (each song plays once before any repeats; when one ends, another random one follows), so each
-  press plays a new random song. Unplug the power to stop. (A button on the X- endstop pins, D9 and GND, does more
-  and at once: tap for the next random song, double tap for the previous one, hold for a second to stop.) Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does
-  not power it. MIDI from the computer still plays and stops a stored song.
+  The button: a push button on the X- endstop pins (D9 and GND). Tap for the next random song (each song plays once
+  before any repeats; when one ends, another random one follows), double tap for the previous one, hold for a second
+  to stop. The reset or E-STOP button just restarts the board, which then stays quiet until the button is pressed.
+  Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does not
+  power it. MIDI from the computer still plays and stops a stored song.
 
 UPLOADING BY HAND
   1. Open StepperSynth.ino in the Arduino IDE. Tools > Board: Arduino Uno. Tools > Port: the board's COM port.

@@ -3,10 +3,10 @@
 // Stepper Synth Player (and Link's Tool Box's Synth Player, or Hairless MIDI-Serial) sends it.
 //
 // Music box: songs stored on the board (songs.h, written by Stepper Synth Player's "Put my songs on the board") play
-// with no computer. A random song starts BOOT_MS after the board starts, so a button on the shield's E-STOP pins
-// (they restart the board) plays a new random song on each press. A button from BUTTON_PIN to GND does more, at
-// once: tap for the next random song, double tap for the previous one, hold for a second to stop. Each song plays once before any repeats, and when one ends the next
-// random one follows. MIDI from the computer stops a stored song and takes over.
+// with no computer. A button from BUTTON_PIN to GND: tap for the next random song, double tap for the previous one,
+// hold for a second to stop. Each song plays once before any repeats, and when one ends the next random one follows.
+// A restart (power on, the reset or E-STOP button) stays quiet until the button is pressed. MIDI from the computer
+// stops a stored song and takes over.
 //
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
 // "stall mode" (a motor buzzing back and forth on notes that make it shake) from David Scholten's MIDI Synth. This file
@@ -23,8 +23,6 @@
 #define HOLD_MS 1000          // holding the button this long stops the song
 #define DOUBLE_MS 350         // a second tap within this long: the previous song
 #define GAP_MS 1500           // the pause between two stored songs
-#define BOOT_MS 300           // after a restart (power on, E-STOP), a random song starts unless MIDI comes first
-                              // (Stepper Synth Player sends a byte every 0.1 s while the board restarts)
 
 // Notes (MIDI numbers) played in stall mode: the motor turns the other way every step, so it buzzes in place
 // instead of shaking. Fill in the notes your motors shake on (Stepper Synth Player's scale test finds them).
@@ -134,7 +132,7 @@ void midiByte(byte b)
 int song = -1;                // the stored song playing, -1: none
 unsigned int pos, songEnd;    // where it is in SONG_DATA
 unsigned long due;            // when its next event is due (millis)
-// The shuffle lives in EEPROM, so it carries on across restarts (an E-STOP button restarts the board): each round
+// The shuffle lives in EEPROM, so it carries on across restarts and power-offs: each round
 // shuffles the songs with that round's seed, and every song plays once before any repeats.
 #define EE_MAGIC 0            // 0xA7 once set up
 #define EE_COUNT 1            // the number of songs the shuffle was made for (new songs: a new shuffle)
@@ -272,17 +270,13 @@ void setup()
   Serial.begin(BAUD);
 }
 
-bool bootSong = true;         // the song after a restart is still to start
-
 void loop()
 {
   while (Serial.available())
   {
-    bootSong = false;                                 // (the computer is playing: no song of our own)
     if (song >= 0) stopSong();                        // (the computer takes over)
     midiByte(Serial.read());
   }
-  if (bootSong && millis() >= BOOT_MS) { bootSong = false; randomSong(0); }
   readButton();
   playSong();
   unsigned long now = micros();

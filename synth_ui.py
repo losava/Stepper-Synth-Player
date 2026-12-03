@@ -474,9 +474,9 @@ class Page(ttk.Frame):
         picked = [songs[i][:2] for i in chosen]
         if not messagebox.askyesno('Put songs on the board', f'Put these {len(picked)} songs on the board at '
                                    f'{target[1]}?\n\nThis replaces the sketch on the board with Stepper Synth Player\'s '
-                                   'firmware and these songs. A button on the shield\'s E-STOP pins plays a new random '
-                                   'song on each press; on the X- pins (D9): tap for the next random song, double tap '
-                                   'for the previous one, hold to stop. MIDI from this app still plays too.',
+                                   'firmware and these songs. The button on the X- pins (D9): tap for the next random '
+                                   'song, double tap for the previous one, hold to stop. A restart (the reset or '
+                                   'E-STOP button) stays quiet. MIDI from this app still plays too.',
                                    parent=self):
             return
         self.stop()
