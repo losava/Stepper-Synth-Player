@@ -10,9 +10,10 @@ MUSIC BOX (no computer needed)
   board...". It puts a random set of Your MIDI songs that fits (about 150 short ones) into songs.h, compiles the
   sketch and uploads it (it needs the Arduino IDE installed, for its compiler and uploader). songs.h holds your own
   songs: it is never shared or put in the repository.
-  The button: a push button from pin D9 (the X- endstop pin on the CNC shield) to GND. Press it for a random song
-  (each song plays once before any repeats; when one ends, another random one follows). Hold it for a second to
-  stop. Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does
+  The button: a push button on the shield's E-STOP pins. They restart the board, and a random song starts 3 seconds
+  after every start (each song plays once before any repeats; when one ends, another random one follows), so each
+  press plays a new random song. Unplug the power to stop. (A button from pin D9, the X- endstop pin, to GND works
+  too: press for a random song, hold for a second to stop.) Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does
   not power it. MIDI from the computer still plays and stops a stored song.
 
 UPLOADING BY HAND

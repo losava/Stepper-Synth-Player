@@ -3,14 +3,16 @@
 // Stepper Synth Player (and Link's Tool Box's Synth Player, or Hairless MIDI-Serial) sends it.
 //
 // Music box: songs stored on the board (songs.h, written by Stepper Synth Player's "Put my songs on the board") play
-// with no computer. A button from BUTTON_PIN to GND: press it for a random song (each song once before any repeats;
-// the next random one follows when a song ends), hold it for a second to stop. MIDI from the computer stops a stored
-// song and takes over.
+// with no computer. A random song starts BOOT_MS after the board starts, so a button on the shield's E-STOP pins
+// (they restart the board) plays a new random song on each press. A button from BUTTON_PIN to GND works too: press
+// for a random song, hold for a second to stop. Each song plays once before any repeats, and when one ends the next
+// random one follows. MIDI from the computer stops a stored song and takes over.
 //
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
 // "stall mode" (a motor buzzing back and forth on notes that make it shake) from David Scholten's MIDI Synth. This file
 // is written from scratch for Stepper Synth Player. MIT License (see the repository's LICENSE). No libraries needed.
 
+#include <avr/eeprom.h>
 #include <avr/pgmspace.h>
 #include <math.h>
 
@@ -20,6 +22,7 @@
 #define BUTTON_PIN 9          // the music box button, to GND (CNC Shield V3: the X- endstop pin)
 #define HOLD_MS 1000          // holding the button this long stops the song
 #define GAP_MS 1500           // the pause between two stored songs
+#define BOOT_MS 3000          // after a restart (power on, E-STOP), a random song starts unless MIDI comes first
 
 // Notes (MIDI numbers) played in stall mode: the motor turns the other way every step, so it buzzes in place
 // instead of shaking. Fill in the notes your motors shake on (Stepper Synth Player's scale test finds them).
@@ -129,13 +132,17 @@ void midiByte(byte b)
 int song = -1;                // the stored song playing, -1: none
 unsigned int pos, songEnd;    // where it is in SONG_DATA
 unsigned long due;            // when its next event is due (millis)
+// The shuffle lives in EEPROM, so it carries on across restarts (an E-STOP button restarts the board): each round
+// shuffles the songs with that round's seed, and every song plays once before any repeats.
+#define EE_MAGIC 0            // 0xA7 once set up
+#define EE_COUNT 1            // the number of songs the shuffle was made for (new songs: a new shuffle)
+#define EE_NEXT 2             // the next place in this round
+#define EE_ROUND 3            // (2 bytes) this round's seed
 #if SONG_COUNT > 0
-byte bag[SONG_COUNT];         // the shuffled order, used up from bagNext
+byte bag[SONG_COUNT];
 #else
 byte bag[1];
 #endif
-unsigned int bagNext = SONG_COUNT;
-bool seeded;
 
 void readDelay()
 {
@@ -155,22 +162,42 @@ void startSong(int s, unsigned long wait)
   readDelay();
 }
 
+void shuffle(unsigned int seed)
+{
+  randomSeed(seed + 1);
+  for (unsigned int i = 0; i < SONG_COUNT; i++) bag[i] = i;
+  for (unsigned int i = SONG_COUNT - 1; i > 0; i--)
+  {
+    unsigned int j = random(i + 1);
+    byte t = bag[i]; bag[i] = bag[j]; bag[j] = t;
+  }
+}
+
 void randomSong(unsigned long wait)
 {
   if (SONG_COUNT == 0) return;
-  if (!seeded) { randomSeed(micros() ^ analogRead(A5)); seeded = true; }   // (the first press's timing: random)
-  if (bagNext >= SONG_COUNT)
+  unsigned int round = eeprom_read_word((uint16_t *)EE_ROUND);
+  byte next = eeprom_read_byte((uint8_t *)EE_NEXT);
+  if (eeprom_read_byte((uint8_t *)EE_MAGIC) != 0xA7 || eeprom_read_byte((uint8_t *)EE_COUNT) != (byte)SONG_COUNT)
   {
-    for (unsigned int i = 0; i < SONG_COUNT; i++) bag[i] = i;
-    for (unsigned int i = SONG_COUNT - 1; i > 0; i--)
-    {
-      unsigned int j = random(i + 1);
-      byte t = bag[i]; bag[i] = bag[j]; bag[j] = t;
-    }
-    if (SONG_COUNT > 1 && bag[0] == song) { byte t = bag[0]; bag[0] = bag[1]; bag[1] = t; }   // (no song twice in a row)
-    bagNext = 0;
+    round = analogRead(A5) * 31 + micros();           // (a fresh start: a random first round)
+    next = SONG_COUNT;
+    eeprom_update_byte((uint8_t *)EE_MAGIC, 0xA7);
+    eeprom_update_byte((uint8_t *)EE_COUNT, (byte)SONG_COUNT);
   }
-  startSong(bag[bagNext++], wait);
+  if (next >= SONG_COUNT)                             // (a new round, never starting with the song just played)
+  {
+    shuffle(round);
+    byte last = bag[SONG_COUNT - 1];
+    round++;
+    shuffle(round);
+    if (SONG_COUNT > 1 && bag[0] == last) round++;
+    next = 0;
+    eeprom_update_word((uint16_t *)EE_ROUND, round);
+  }
+  shuffle(round);
+  eeprom_update_byte((uint8_t *)EE_NEXT, next + 1);
+  startSong(bag[next], wait);
 }
 
 void stopSong()
@@ -225,13 +252,17 @@ void setup()
   Serial.begin(BAUD);
 }
 
+bool bootSong = true;         // the song after a restart is still to start
+
 void loop()
 {
   while (Serial.available())
   {
+    bootSong = false;                                 // (the computer is playing: no song of our own)
     if (song >= 0) stopSong();                        // (the computer takes over)
     midiByte(Serial.read());
   }
+  if (bootSong && millis() >= BOOT_MS) { bootSong = false; randomSong(0); }
   readButton();
   playSong();
   unsigned long now = micros();
