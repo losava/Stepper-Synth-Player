@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import midi_out  # noqa: E402
 import songs     # noqa: E402
 import store     # noqa: E402
+import board     # noqa: E402
 
 
 def var(n):
@@ -131,6 +132,59 @@ def test_store():
     print('ok store')
 
 
+def read_song(data):
+    """The sketch's reading of song_bytes (StepperSynth.ino readDelay / playSong), in Python."""
+    out, pos, ms = [], 0, 0
+    while pos < len(data):
+        d = 0
+        while True:
+            b = data[pos]
+            pos += 1
+            d = d << 7 | b & 0x7F
+            if not b & 0x80:
+                break
+        ms += d
+        e = data[pos]
+        pos += 1
+        out.append((ms, e >> 6, None if e & 0x3F == board.OFF else 36 + (e & 0x3F)))
+    return out
+
+
+def test_music_box():
+    events = [(0, 0x90, 36, 100), (0, 0x91, 83, 90), (0.2, 0x80, 36, 0), (20.0005, 0x91, 83, 0), (21, 0x93, 60, 1)]
+    data = board.song_bytes(events)
+    assert read_song(data) == [(0, 0, 36), (0, 1, 83), (200, 0, None), (20000, 1, None), (21000, 3, 60)]
+    assert len(data) == 1 + 1 + 1 + 1 + 2 + 1 + 3 + 1 + 2 + 1     # (19800 ms takes 3 bytes, 1000 ms 2)
+    # a whole song through the player's fitting: every note the board can play, motors 0-3
+    song = board.song_bytes(midi_out.for_steppers(songs.notes_events(songs.parse_notes('D F A B D^ A F D'))))
+    got = read_song(song)
+    assert {m for _t, m, _n in got} <= {0, 1, 2, 3} and all(n in midi_out.STEPPER_CLEAN for _t, _m, n in got if n)
+    # packing: a random set that fits, all when they fit
+    many = [(f's{i}', bytes(100)) for i in range(30)] + [('empty', b'')]
+    picked = board.pack(many, room=1000, rng=__import__('random').Random(1))
+    assert len(picked) == 9 and sum(len(d) + 4 for _n, d in picked) + 2 <= 1000
+    assert len(board.pack(many, room=10 ** 6)) == 30                    # (the empty song left out)
+    h = board.header([('One', b''), ('Two', b'')])
+    assert '#define SONG_COUNT 2' in h and '{0, 2, 3}' in h and '1, 2, 3,' in h
+    try:
+        board.tools()
+    except FileNotFoundError:
+        print('ok music box (no Arduino tools here: not compiled)')
+        return
+    folder = Path(tempfile.mkdtemp())
+    try:
+        shutil.copy(board.SKETCH / 'StepperSynth.ino', folder)
+        _hex, empty = board.build(folder, folder / 'build')
+        board.write_songs([('One', song), ('Two', song)], folder)
+        _hex, full = board.build(folder, folder / 'build')
+        assert full > empty, (empty, full)
+        code = full - 2 * len(song) - 6                                   # (the sketch with songs, less them)
+        assert code <= 32256 - board.ROOM - 100, f'the sketch grew to {code} bytes: lower board.ROOM'
+    finally:
+        shutil.rmtree(folder)
+    print('ok music box (compiled)')
+
+
 if __name__ == '__main__':
     test_notes()
     test_midi()
@@ -138,4 +192,5 @@ if __name__ == '__main__':
     test_steppers()
     test_player_stop()
     test_store()
+    test_music_box()
     print('all stepper synth tests passed')

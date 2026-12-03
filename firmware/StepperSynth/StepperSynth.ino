@@ -2,22 +2,28 @@
 // A4988 drivers). Each MIDI channel 1-4 is one motor, playing one note at a time; serial MIDI at 115200 baud, as
 // Stepper Synth Player (and Link's Tool Box's Synth Player, or Hairless MIDI-Serial) sends it.
 //
+// Music box: songs stored on the board (songs.h, written by Stepper Synth Player's "Put my songs on the board") play
+// with no computer. A button from BUTTON_PIN to GND: press it for a random song (each song once before any repeats;
+// the next random one follows when a song ends), hold it for a second to stop. MIDI from the computer stops a stored
+// song and takes over.
+//
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
 // "stall mode" (a motor buzzing back and forth on notes that make it shake) from David Scholten's MIDI Synth. This file
-// is written from scratch for Stepper Synth Player. MIT License (see the repository's LICENSE).
-//
-// Needs the MIDI Library (by Francois Best / FortySevenEffects): Arduino IDE > Library Manager > "MIDI Library".
+// is written from scratch for Stepper Synth Player. MIT License (see the repository's LICENSE). No libraries needed.
 
-#include <MIDI.h>
+#include <avr/pgmspace.h>
 #include <math.h>
 
 // -- settings ------------------------------------------------------------------------------------------------------
-#define MICROSTEPS 1          // what the drivers' microstep jumpers are set to: 1 (none), 2 (M0/MS1), 4, 8...
+#define MICROSTEPS 2          // what the drivers' microstep jumpers are set to: 1 (none), 2 (M0/MS1), 4, 8...
 #define BAUD 115200           // serial MIDI speed
+#define BUTTON_PIN 9          // the music box button, to GND (CNC Shield V3: the X- endstop pin)
+#define HOLD_MS 1000          // holding the button this long stops the song
+#define GAP_MS 1500           // the pause between two stored songs
 
 // Notes (MIDI numbers) played in stall mode: the motor turns the other way every step, so it buzzes in place
 // instead of shaking. Fill in the notes your motors shake on (Stepper Synth Player's scale test finds them).
-const byte STALL_NOTES[] = {40, 42, 43, 44, 45, 51, 52, 53, 54, 55, 56};   // (measured on the author's board)
+const byte STALL_NOTES[] = {40, 42, 43, 44, 45, 51, 52, 53, 54, 55, 56, 61, 62, 63, 64};   // (the author's board)
 
 // Above this note a motor speeds up from START_NOTE instead of starting at full speed (it might not start at all).
 #define HIGHEST_DIRECT 83     // B5
@@ -28,6 +34,17 @@ const byte STEP_PIN[5] = {0, 3, 2, 12, 4};
 const byte DIR_PIN[5] = {0, 6, 5, 13, 7};
 #define ENABLE_PIN 8          // the drivers are off while this is HIGH
 
+// -- the stored songs: SONG_COUNT, SONG_START[SONG_COUNT + 1] (where each starts in SONG_DATA) and SONG_DATA. Each
+// event: the time since the last one in ms (7 bits a byte, high bit set: more bytes follow), then one byte:
+// motor (0-3) << 6 | note - 36 (0-47), or | 63 for "that motor stops".
+#if __has_include("songs.h")
+#include "songs.h"
+#else
+#define SONG_COUNT 0
+const byte SONG_DATA[] PROGMEM = {0};
+const unsigned int SONG_START[] PROGMEM = {0};
+#endif
+
 // -- each motor's state (index 1-4) -----------------------------------------------------------------------------------
 bool on[5];                   // playing a note
 byte note[5];                 // the note it plays
@@ -37,7 +54,7 @@ unsigned long period[5];      // microseconds between steps now
 unsigned long target[5];      // microseconds between steps for its note (period comes down to it)
 unsigned long nextStep[5];    // when its next step is due (micros)
 
-MIDI_CREATE_DEFAULT_INSTANCE();
+void noteOff(byte channel, byte n);
 
 unsigned long periodFor(byte n)
 {
@@ -61,7 +78,7 @@ void updateEnable()
 void noteOn(byte channel, byte n, byte velocity)
 {
   if (channel < 1 || channel > 4) return;
-  if (velocity == 0) { noteOff(channel, n, 0); return; }
+  if (velocity == 0) { noteOff(channel, n); return; }
   stall[channel] = isStall(n);
   // (stall mode: one back-and-forth takes two steps, so it steps twice as fast to sound the right octave)
   target[channel] = periodFor(n) / (stall[channel] ? 2 : 1);
@@ -73,20 +90,124 @@ void noteOn(byte channel, byte n, byte velocity)
   nextStep[channel] = micros();
 }
 
-void noteOff(byte channel, byte n, byte velocity)
+void noteOff(byte channel, byte n)
 {
   if (channel < 1 || channel > 4 || !on[channel] || note[channel] != n) return;   // (an older note's off: ignore)
   on[channel] = false;
   updateEnable();
 }
 
-void controlChange(byte channel, byte number, byte value)
+void allOff()
 {
-  if ((number == 120 || number == 123) && channel >= 1 && channel <= 4)   // all sound off / all notes off
+  for (byte m = 1; m <= 4; m++) on[m] = false;
+  updateEnable();
+}
+
+// -- serial MIDI in (note on, note off, all notes off; running status; everything else skipped) ----------------------
+byte midiStatus, midiData1;
+bool midiHalf;                // the first data byte came, waiting for the second
+
+void midiByte(byte b)
+{
+  if (b >= 0xF8) return;                              // (clock and other real-time bytes may come anywhere)
+  if (b & 0x80) { midiStatus = b < 0xF0 ? b : 0; midiHalf = false; return; }
+  byte type = midiStatus & 0xF0;
+  if (!midiStatus || type == 0xC0 || type == 0xD0) return;   // (unknown, or one data byte: not used)
+  if (!midiHalf) { midiData1 = b; midiHalf = true; return; }
+  midiHalf = false;
+  byte channel = (midiStatus & 0x0F) + 1;
+  if (type == 0x90) noteOn(channel, midiData1, b);
+  else if (type == 0x80) noteOff(channel, midiData1);
+  else if (type == 0xB0 && (midiData1 == 120 || midiData1 == 123) && channel <= 4)   // all sound / notes off
   {
     on[channel] = false;
     updateEnable();
   }
+}
+
+// -- the music box ---------------------------------------------------------------------------------------------------
+int song = -1;                // the stored song playing, -1: none
+unsigned int pos, songEnd;    // where it is in SONG_DATA
+unsigned long due;            // when its next event is due (millis)
+#if SONG_COUNT > 0
+byte bag[SONG_COUNT];         // the shuffled order, used up from bagNext
+#else
+byte bag[1];
+#endif
+unsigned int bagNext = SONG_COUNT;
+bool seeded;
+
+void readDelay()
+{
+  unsigned long ms = 0;
+  byte b;
+  do { b = pgm_read_byte(&SONG_DATA[pos++]); ms = (ms << 7) | (b & 0x7F); } while (b & 0x80);
+  due += ms;
+}
+
+void startSong(int s, unsigned long wait)
+{
+  allOff();
+  song = s;
+  pos = pgm_read_word(&SONG_START[s]);
+  songEnd = pgm_read_word(&SONG_START[s + 1]);
+  due = millis() + wait;
+  readDelay();
+}
+
+void randomSong(unsigned long wait)
+{
+  if (SONG_COUNT == 0) return;
+  if (!seeded) { randomSeed(micros() ^ analogRead(A5)); seeded = true; }   // (the first press's timing: random)
+  if (bagNext >= SONG_COUNT)
+  {
+    for (unsigned int i = 0; i < SONG_COUNT; i++) bag[i] = i;
+    for (unsigned int i = SONG_COUNT - 1; i > 0; i--)
+    {
+      unsigned int j = random(i + 1);
+      byte t = bag[i]; bag[i] = bag[j]; bag[j] = t;
+    }
+    if (SONG_COUNT > 1 && bag[0] == song) { byte t = bag[0]; bag[0] = bag[1]; bag[1] = t; }   // (no song twice in a row)
+    bagNext = 0;
+  }
+  startSong(bag[bagNext++], wait);
+}
+
+void stopSong()
+{
+  song = -1;
+  allOff();
+}
+
+void playSong()
+{
+  while (song >= 0 && (long)(millis() - due) >= 0)
+  {
+    if (pos >= songEnd) { randomSong(GAP_MS); return; }
+    byte e = pgm_read_byte(&SONG_DATA[pos++]);
+    byte m = (e >> 6) + 1, code = e & 0x3F;
+    if (code == 63) { on[m] = false; updateEnable(); }
+    else noteOn(m, 36 + code, 100);
+    if (pos < songEnd) readDelay();
+  }
+}
+
+bool down;                    // the button, debounced
+bool held;                    // this press already stopped the song
+unsigned long changed, pressed;
+
+void readButton()
+{
+  bool now = digitalRead(BUTTON_PIN) == LOW;
+  unsigned long t = millis();
+  if (now == down) { changed = t; }
+  else if (t - changed > 30)                          // (30 ms steady: a real press or release, not contact bounce)
+  {
+    down = now;
+    if (down) { pressed = t; held = false; }
+    else if (!held) randomSong(0);
+  }
+  if (down && !held && t - pressed >= HOLD_MS) { held = true; stopSong(); }
 }
 
 void setup()
@@ -100,16 +221,19 @@ void setup()
   }
   pinMode(ENABLE_PIN, OUTPUT);
   digitalWrite(ENABLE_PIN, HIGH);
-  MIDI.begin(MIDI_CHANNEL_OMNI);
-  MIDI.setHandleNoteOn(noteOn);
-  MIDI.setHandleNoteOff(noteOff);
-  MIDI.setHandleControlChange(controlChange);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
   Serial.begin(BAUD);
 }
 
 void loop()
 {
-  MIDI.read();
+  while (Serial.available())
+  {
+    if (song >= 0) stopSong();                        // (the computer takes over)
+    midiByte(Serial.read());
+  }
+  readButton();
+  playSong();
   unsigned long now = micros();
   for (byte m = 1; m <= 4; m++)
   {

@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PYTHON = HERE.parent / 'python'
 OUT = HERE / 'share' / 'Stepper Synth Player.zip'
-APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'icon.png', 'icon.ico')
+APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'board.py', 'icon.png', 'icon.ico')
 SKIP_PY = ('Lib', '__pycache__')        # (Lib holds only site-packages, which this app never imports)
 BAT = '''@echo off
 rem Opens Stepper Synth Player with the Python in this folder.
@@ -48,7 +48,7 @@ def main():
         for name in APP:
             z.write(HERE / name, root + 'app/' + name)
         for p in sorted((HERE / 'firmware').rglob('*')):
-            if p.is_file():
+            if p.is_file() and p.name != 'songs.h':          # (songs.h: the player's own songs, never shared)
                 z.write(p, root + 'firmware/' + p.relative_to(HERE / 'firmware').as_posix())
         n = 0
         for p in sorted(PYTHON.rglob('*')):

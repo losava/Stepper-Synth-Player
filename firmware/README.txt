@@ -3,11 +3,21 @@ Stepper Synth firmware
 StepperSynth/StepperSynth.ino plays MIDI notes on up to four stepper motors: an Arduino Uno with a CNC Shield V3 and
 DRV8825 (or A4988) drivers. MIDI channel 1 is the Y motor, 2 is X, 3 is A, 4 is Z (change STEP_PIN / DIR_PIN to
 move them). Serial MIDI at 115200 baud: Stepper Synth Player talks to it straight over USB.
+It is set for half steps (MICROSTEPS 2: the M0 jumper in under each driver).
 
-UPLOADING
-  1. Arduino IDE > Library Manager: install "MIDI Library" (by Francois Best / FortySevenEffects).
-  2. Open StepperSynth.ino. Tools > Board: Arduino Uno. Tools > Port: the board's COM port.
-  3. Close Stepper Synth Player (only one program can use the port), then Upload.
+MUSIC BOX (no computer needed)
+  Songs can live on the board: in Stepper Synth Player, pick the board's COM port and press "Put my songs on the
+  board...". It puts a random set of Your MIDI songs that fits (about 150 short ones) into songs.h, compiles the
+  sketch and uploads it (it needs the Arduino IDE installed, for its compiler and uploader). songs.h holds your own
+  songs: it is never shared or put in the repository.
+  The button: a push button from pin D9 (the X- endstop pin on the CNC shield) to GND. Press it for a random song
+  (each song plays once before any repeats; when one ends, another random one follows). Hold it for a second to
+  stop. Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does
+  not power it. MIDI from the computer still plays and stops a stored song.
+
+UPLOADING BY HAND
+  1. Open StepperSynth.ino in the Arduino IDE. Tools > Board: Arduino Uno. Tools > Port: the board's COM port.
+  2. Close Stepper Synth Player (only one program can use the port), then Upload. No libraries needed.
 
 SETTINGS (top of the sketch)
   MICROSTEPS   set it to the drivers' microstep jumpers: 1 = none, 2 = M0 (DRV8825) / MS1 (A4988) on, 4 = the

@@ -220,6 +220,7 @@ class Page(ttk.Frame):
         theme.pill(acts, 'Ocarina Hero songs...', command=self.play_ocarina_hero, kind=1, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Play my notes', command=self.play_own, kind=2, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Stop', command=self.stop, kind=3, canvas_bg=theme.PANEL)
+        theme.pill(acts, 'Put my songs on the board...', command=self.to_board, kind=1, canvas_bg=theme.PANEL)
         self.note = ttk.Label(body, text='', style='CardMuted.TLabel', justify='left')
         self.note.pack(anchor='w', pady=(6, 0))
 
@@ -308,10 +309,74 @@ class Page(ttk.Frame):
             self._stepper.set()
             self._stepper = None
 
+    # -- the music box: Your MIDI songs stored on the board, played with its button and no computer
+    def song_events(self, row):
+        """A song under Your MIDI songs as events (an Ocarina Hero song's melody, or a MIDI file's kept part; all
+        parts when none was picked). Raises OSError / ValueError when it can't be read."""
+        path = Path(row['path'])
+        if path.suffix.lower() == '.json':
+            _notes, melody = music.ocarina_hero_file(path)
+            return music.melody_events(melody, row.get('bpm') or music.BPM)
+        kept = self._parts().get(str(path))
+        return music.midi_events(path.read_bytes(), None if kept in (None, 'all') else tuple(kept))
+
+    def to_board(self):
+        """Put my songs on the board...: a random set of Your MIDI songs that fits, written into the firmware, which is
+        compiled and uploaded to the board's COM port."""
+        from tkinter import messagebox
+        try:
+            import board
+        except ImportError:
+            board = None
+        target = self._targets.get(self.device.get())
+        if not target or target[0] != 'serial':
+            self.note.configure(text='Pick your board\'s USB (COM) port under Play on first.')
+            return
+        if board is None or not board.SKETCH.is_dir():
+            self.note.configure(text='The firmware folder is not here: use Stepper Synth Player (it comes with it).')
+            return
+        rows, made, bad = self.songs(), [], 0
+        for row in rows:
+            try:
+                made.append((row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row)))))
+            except (OSError, ValueError, KeyError):
+                bad += 1
+        picked = board.pack(made)
+        if not picked:
+            self.note.configure(text='No songs to put on the board: add some under Your MIDI songs first.')
+            return
+        fit = (f'All {len(picked)} of your songs fit.' if len(picked) == len(made) else
+               f'{len(picked)} of your {len(made)} songs fit; a random set of them goes on (each time you do this, '
+               'another set).')
+        if not messagebox.askyesno('Put my songs on the board', f'{fit}\n\nThis replaces the sketch on the board at '
+                                   f'{target[1]} with Stepper Synth Player\'s firmware and these songs. Then a button '
+                                   'from pin D9 (X-) to GND plays a random song; hold it for a second to stop. MIDI '
+                                   'from this app still plays too.\n\nGo ahead?', parent=self):
+            return
+        self.stop()
+        self.note.configure(text=f'Putting {len(picked)} songs on the board at {target[1]}... (about half a minute)')
+        port = target[1]
+
+        def work():
+            try:
+                board.write_songs(picked)
+                hexf, size = board.build()
+                board.upload(hexf, port)
+                msg = (f'Done: {len(picked)} songs on the board ({size} of 32256 bytes). Press the button for a '
+                       'random song.' + (f' ({bad} could not be read.)' if bad else ''))
+            except (OSError, RuntimeError) as err:
+                msg = f'Could not put the songs on the board: {err}'
+            self._inbox.put(('note', msg))
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+
     def _drain(self):
         try:
             while True:
                 err = self._inbox.get_nowait()
+                if isinstance(err, tuple):
+                    self.note.configure(text=err[1])
+                    continue
                 self.note.configure(text=f'Could not play: {err}' if err else 'Finished.')
         except queue.Empty:
             pass
