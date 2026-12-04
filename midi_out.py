@@ -112,7 +112,7 @@ class SerialPort:
         from ctypes import wintypes
         self._k = ctypes.windll.kernel32
         self._k.CreateFileW.restype = wintypes.HANDLE
-        handle = self._k.CreateFileW('\\\\.\\' + str(name), 0x40000000, 0, None, 3, 0, None)   # (write, open existing)
+        handle = self._k.CreateFileW('\\\\.\\' + str(name), 0xC0000000, 0, None, 3, 0, None)   # (read, write, open existing)
         if handle in (None, wintypes.HANDLE(-1).value):
             raise OSError(f'{name} could not be opened; is the board plugged in, or is another program '
                           '(Hairless, the Arduino IDE) using it?')
@@ -124,6 +124,8 @@ class SerialPort:
                 and self._k.SetCommState(handle, dcb)):
             self.close()
             raise OSError(f'{name} would not take {baud} baud')
+        timeouts = (ctypes.c_uint32 * 5)(0xFFFFFFFF, 0, 0, 0, 0)    # (reads return at once with what has come)
+        self._k.SetCommTimeouts(handle, timeouts)
 
     def send(self, status, a, b=0):
         import ctypes
@@ -131,12 +133,21 @@ class SerialPort:
         done = ctypes.c_ulong()
         self._k.WriteFile(self._handle, data, len(data), ctypes.byref(done), None)
 
+    def read(self):
+        """The bytes the board has sent since the last read (b'' when none); raises OSError when the port is gone."""
+        import ctypes
+        buf, got = ctypes.create_string_buffer(64), ctypes.c_ulong()
+        if not self._k.ReadFile(self._handle, buf, 64, ctypes.byref(got), None):
+            raise OSError('the board was unplugged')
+        return buf.raw[:got.value]
+
     def ping(self):
         """One "active sensing" byte: the board's sketch ignores it, but it tells the music box firmware a computer
         is here, so it doesn't start a stored song after the restart that opening the port causes."""
         import ctypes
         done = ctypes.c_ulong()
-        self._k.WriteFile(self._handle, bytes([0xFE]), 1, ctypes.byref(done), None)
+        if not self._k.WriteFile(self._handle, bytes([0xFE]), 1, ctypes.byref(done), None):
+            raise OSError('the board was unplugged')
 
     def silence(self):
         for channel in range(16):
@@ -239,14 +250,57 @@ def play(port, events, stop, clock=time.perf_counter, sleep=time.sleep):
         port.silence()
 
 
-def play_in_background(target, events, done=None):
-    """Opens target (see open_output) and plays events on a thread. Returns the stop Event (set it to stop).
-    done(error or None) is called on that thread at the end."""
+class Link:
+    """A board's COM port kept open while the app runs: songs start at once (no restart each time), a ping every 0.1 s
+    tells the music box firmware the computer is here, and its button comes back: on_button(letter) on the link's
+    thread, N (tap), P (double tap), L (triple tap) or S (hold); on_button(None) when the board was unplugged."""
+    BUTTONS = 'NPLS'
+
+    def __init__(self, name, baud, on_button):
+        self.name, self.baud = name, baud
+        self.port = SerialPort(name, baud)
+        self.ready_at = time.perf_counter() + SerialPort.READY      # (opening it restarted the board)
+        self.closed = threading.Event()
+        self._on_button = on_button
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def _work(self):
+        while not self.closed.is_set():
+            try:
+                self.port.ping()
+                for b in self.port.read():
+                    if chr(b) in self.BUTTONS:
+                        self._on_button(chr(b))
+            except OSError:
+                if not self.closed.is_set():
+                    self.close()
+                    self._on_button(None)
+                return
+            self.closed.wait(0.1)
+
+    def close(self):
+        if not self.closed.is_set():
+            self.closed.set()
+            self.port.close()
+
+
+def play_in_background(target, events, done=None, link=None):
+    """Opens target (see open_output) and plays events on a thread; link: an open Link to play on instead (it stays
+    open). Returns the stop Event (set it to stop). done(error or None) is called on that thread at the end."""
     stop = threading.Event()
 
     def work():
         error = None
         try:
+            if link:
+                stop.wait(max(0.0, link.ready_at - time.perf_counter()))
+                if not stop.is_set():
+                    play(link.port, events, stop)
+                if link.closed.is_set() and not stop.is_set():
+                    raise OSError('the board was unplugged')
+                if done:
+                    done(None)
+                return
             port, ready = open_output(target)
             try:
                 end = time.perf_counter() + ready

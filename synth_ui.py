@@ -4,6 +4,7 @@ window, and a tab in Link's Tool Box (which uses its settings and dialogs)."""
 import os
 import queue
 import sys
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -315,6 +316,9 @@ class Page(ttk.Frame):
         outer.pack(fill='both', expand=True)
         self._inbox = queue.Queue()
         self._stepper = None              # the playing song's stop Event
+        self._link = None                 # the board's COM port, kept open (midi_out.Link): its button plays songs here
+        self._played = []                 # the songs the board's button played (paths), for "previous"
+        self._on_and_on = False           # a triple tap: another random song when one ends
 
         box, body = theme.section(page, 'Play on')
         box.pack(fill='x')
@@ -328,11 +332,17 @@ class Page(ttk.Frame):
         self.device = tk.StringVar()
         self.device_box = ttk.Combobox(row, textvariable=self.device, width=36, state='readonly')
         self.device_box.pack(side='left', padx=(8, 0))
+        self.device_box.bind('<<ComboboxSelected>>', lambda _e: self.connect())
         ttk.Button(row, text='Refresh', command=self.refresh_devices).pack(side='left', padx=(6, 0))
         ttk.Label(row, text='Baud (USB)', style='Card.TLabel').pack(side='left', padx=(14, 0))
         self.baud = tk.StringVar(value=str(prefs.load_settings().get('stepper_baud') or 115200))
         ttk.Combobox(row, textvariable=self.baud, values=('115200', '57600', '38400', '31250', '9600'),
                      width=8).pack(side='left', padx=(6, 0))
+        self.all_parts = tk.BooleanVar(value=prefs.load_settings().get('synth_all_parts', True))
+        ttk.Checkbutton(row, text="Always play all parts (don't ask)", variable=self.all_parts,
+                        style='Card.TCheckbutton',
+                        command=lambda: _keep_setting('synth_all_parts', self.all_parts.get())).pack(
+            side='left', padx=(14, 0))
         notes_row = ttk.Frame(body, style='Card.TFrame')
         notes_row.pack(fill='x', pady=(6, 0))
         ttk.Label(notes_row, text='Notes', style='Card.TLabel').pack(side='left')
@@ -348,8 +358,10 @@ class Page(ttk.Frame):
         theme.pill(acts, 'Play a song...', command=self.play_song, kind=2, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Ocarina Hero songs...', command=self.play_ocarina_hero, kind=1, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Play my notes', command=self.play_own, kind=2, canvas_bg=theme.PANEL)
-        theme.pill(acts, 'Stop', command=self.stop, kind=3, canvas_bg=theme.PANEL)
+        theme.pill(acts, 'Stop', command=self.stop_all, kind=3, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Put my songs on the board...', command=self.to_board, kind=1, canvas_bg=theme.PANEL)
+        self.now = ttk.Label(body, text='Now playing: nothing', style='CardTitle.TLabel')
+        self.now.pack(anchor='w', pady=(8, 0))
         self.note = ttk.Label(body, text='', style='CardMuted.TLabel', justify='left')
         self.note.pack(anchor='w', pady=(6, 0))
 
@@ -393,6 +405,9 @@ class Page(ttk.Frame):
         self.show_songs()
         self.show_folder()
         self.after(200, self._drain)
+        self.bind('<Destroy>', lambda e: e.widget is self and self._link and self._link.close())
+        if '--selftest' not in sys.argv:                  # (the tests don't restart a board that is plugged in)
+            self.after(300, self.connect)
 
     # -- where to play
     def refresh_devices(self):
@@ -408,6 +423,68 @@ class Page(ttk.Frame):
         if not names:
             self.note.configure(text='Nothing to play on: plug in your board, then press Refresh.'
                                 if os.name == 'nt' else 'Stepper motors are for Windows for now.')
+
+    def connect(self):
+        """Keeps the picked board's COM port open (and lets go of any other), so its button plays Your MIDI songs.
+        Returns the midi_out.Link, or None (a MIDI device, or the port would not open: the note says why)."""
+        target = self._targets.get(self.device.get())
+        try:
+            baud = int(self.baud.get())
+        except ValueError:
+            baud = 0
+        link = self._link
+        if link and not link.closed.is_set() and target == ('serial', link.name) and baud == link.baud:
+            return link
+        if link:
+            link.close()
+            self._link = None
+        if not target or target[0] != 'serial' or not baud:
+            return None
+        try:
+            self._link = midi_out.Link(target[1], baud, lambda b: self._inbox.put(('button', b)))
+        except OSError as err:
+            self.note.configure(text=f'Could not open the board: {err}')
+            return None
+        self.note.configure(text=f'Connected to {target[1]}: the board\'s button plays Your MIDI songs (tap: a random '
+                            'one, double tap: the one before, triple tap: on and on, hold: stop).')
+        return self._link
+
+    def button(self, b):
+        """A press of the board's button (midi_out.Link): N a random song, P the one before, L on and on, S stop;
+        None: the board was unplugged."""
+        if b is None:
+            self._link = None
+            self.stop_all()
+            self.note.configure(text='The board was unplugged. Plug it back in and pick it under Play on.')
+        elif b == 'S':
+            self.stop_all()
+            self.note.configure(text='Stopped (the board\'s button).')
+        elif b == 'P' and len(self._played) > 1:
+            self._played.pop()
+            self.play_path(self._played[-1])
+        elif b == 'P' and self._played:
+            self.play_path(self._played[-1])
+        else:
+            self._on_and_on = self._on_and_on or b == 'L'
+            self.play_random()
+
+    def play_random(self):
+        """A random song from Your MIDI songs (not the one just played)."""
+        import random
+        paths = [r['path'] for r in self.songs()]
+        if len(paths) > 1 and self._played:
+            paths = [p for p in paths if p != self._played[-1]] or paths
+        if not paths:
+            self.note.configure(text='No songs to play: add some under Your MIDI songs first.')
+            return
+        path = random.choice(paths)
+        self._played = (self._played + [path])[-50:]
+        self.play_path(path)
+
+    def stop_all(self):
+        """Stop: the song, and on and on."""
+        self._on_and_on = False
+        self.stop()
 
     def _play(self, events, what):
         target = self._targets.get(self.device.get())
@@ -428,15 +505,24 @@ class Page(ttk.Frame):
                 settings.get('stepper_baud')}
         if any(settings.get(k) != v for k, v in keep.items()):
             prefs.save_settings({**settings, **keep})
-        self._stepper = midi_out.play_in_background(target, events, lambda err: self._inbox.put(err))
+        link = self.connect() if target[0] == 'serial' else None
+        if target[0] == 'serial' and not link:
+            return False
+        me = {}
+        self._stepper = me['s'] = midi_out.play_in_background(target, events,
+                                                              lambda err: self._inbox.put(('done', me.get('s'), err)),
+                                                              link=link)
+        waiting = link and link.ready_at > time.perf_counter()
+        self.now.configure(text=f'Now playing: {what}' + ('  (on and on)' if self._on_and_on else ''))
         self.note.configure(text=f'Playing {what} on {self.device.get()}'
-                            + (' (starting in 2 seconds while the board restarts).' if target[0] == 'serial' else '.'))
+                            + (' (starting in 2 seconds while the board restarts).' if waiting else '.'))
         return True
 
     def stop(self):
         if self._stepper:
             self._stepper.set()
             self._stepper = None
+        self.now.configure(text='Now playing: nothing')
 
     # -- the music box: Your MIDI songs stored on the board, played with its button and no computer
     def song_events(self, row):
@@ -494,7 +580,10 @@ class Page(ttk.Frame):
                                    'E-STOP button) stays quiet. MIDI from this app still plays too.',
                                    parent=self):
             return
-        self.stop()
+        self.stop_all()
+        if self._link:
+            self._link.close()                            # (the upload needs the port)
+            self._link = None
         self.note.configure(text=f'Putting {len(picked)} songs on the board at {target[1]}... (about half a minute)')
         port = target[1]
 
@@ -503,22 +592,34 @@ class Page(ttk.Frame):
                 board.write_songs(picked)
                 hexf, size = board.build()
                 board.upload(hexf, port)
-                msg = (f'Done: {len(picked)} songs on the board ({size} of 32256 bytes). Press the button for a '
-                       'random song.' + (f' ({bad} could not be read.)' if bad else ''))
+                msg = (f'Done: {len(picked)} songs on the board ({size} of 32256 bytes). Unplugged from the computer, '
+                       'its button plays them; plugged in with this app open, it plays Your MIDI songs.'
+                       + (f' ({bad} could not be read.)' if bad else ''))
             except (OSError, RuntimeError) as err:
                 msg = f'Could not put the songs on the board: {err}'
             self._inbox.put(('note', msg))
+            self._inbox.put(('connect',))
         import threading
         threading.Thread(target=work, daemon=True).start()
 
     def _drain(self):
         try:
             while True:
-                err = self._inbox.get_nowait()
-                if isinstance(err, tuple):
-                    self.note.configure(text=err[1])
-                    continue
-                self.note.configure(text=f'Could not play: {err}' if err else 'Finished.')
+                msg = self._inbox.get_nowait()
+                if msg[0] == 'note':
+                    self.note.configure(text=msg[1])
+                elif msg[0] == 'connect':
+                    self.connect()
+                elif msg[0] == 'button':
+                    self.button(msg[1])
+                elif msg[0] == 'done':
+                    _done, stop, err = msg
+                    if stop is not self._stepper and self._stepper:
+                        continue                          # (a song stopped for the next one)
+                    self.note.configure(text=f'Could not play: {err}' if err else 'Finished.')
+                    self.now.configure(text='Now playing: nothing')
+                    if not err and self._on_and_on and stop is self._stepper and not stop.is_set():
+                        self.play_random()                # (on and on: the song ended by itself)
         except queue.Empty:
             pass
         try:
@@ -538,6 +639,8 @@ class Page(ttk.Frame):
         kept = self._parts().get(str(path))
         if kept is not None and not ask:
             return (None if kept == 'all' else tuple(kept)), True
+        if self.all_parts.get() and not ask:              # (the box on top: all parts, no question)
+            return None, False
         parts = music.midi_parts(data)
         pick = _tool('pick_one')
         if len(parts) < 2 or pick is None:

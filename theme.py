@@ -356,6 +356,8 @@ def apply(root, reload=True):
     s.configure('CardTitle.TLabel', background=PANEL, foreground=TEXT, font=(FAMILY, 10, 'bold'))
     s.configure('CardValue.TLabel', background=PANEL, foreground=GOLD, font=(FAMILY, 22, 'bold'))
     s.configure('CardWarn.TLabel', background=PANEL, foreground=WARN)
+    s.configure('Card.TCheckbutton', background=PANEL)
+    s.map('Card.TCheckbutton', background=[('active', PANEL)])
     s.configure('Banner.TFrame', background=PANEL)
     s.configure('BannerTitle.TLabel', background=PANEL, foreground=GOLD, font=(FAMILY, 20, 'bold'))
     s.configure('BannerSub.TLabel', background=PANEL, foreground=SOFT, font=(FAMILY, 11))

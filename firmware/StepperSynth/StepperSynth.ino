@@ -10,6 +10,10 @@
 // a new round starts; holding or a restart ends that). A restart (power on, the reset or E-STOP button) stays quiet
 // until the button is pressed. MIDI from the computer stops a stored song and takes over.
 //
+// With the computer here (Stepper Synth Player open with the board picked: it sends a byte at least every second),
+// the button plays the app's songs instead: each press is sent back as one letter, N (tap: a random song), P (double
+// tap: the previous one), L (triple tap: on and on) or S (hold: stop), and the app plays the song.
+//
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
 // "stall mode" (a motor buzzing back and forth on notes that make it shake) from David Scholten's MIDI Synth. This file
 // is written from scratch for Stepper Synth Player. MIT License (see the repository's LICENSE). No libraries needed.
@@ -140,6 +144,8 @@ int song = -1;                // the stored song playing, -1: none, FINALE: the 
 const byte *data = SONG_DATA; // what is playing: SONG_DATA or FINALE_DATA
 unsigned int pos, songEnd;    // where it is in data
 bool onAndOn;                 // a triple tap: new rounds instead of the finale
+unsigned long heard;          // when the computer last sent a byte (millis)
+bool heardOnce;               // the computer has sent something since the restart
 unsigned long due;            // when its next event is due (millis)
 // The shuffle lives in EEPROM, so it carries on across restarts and power-offs: each round
 // shuffles the songs with that round's seed, and every song plays once before any repeats.
@@ -264,6 +270,12 @@ bool held;                    // this press already stopped the song
 byte taps;                    // quick presses so far (1: next song, 2: previous song, 3: on and on)
 unsigned long changed, pressed, released;
 
+// The computer is here: it sent something in the last 3 seconds (the app sends a byte every 0.1 to 1 seconds).
+bool computerHere()
+{
+  return heardOnce && millis() - heard < 3000;
+}
+
 void readButton()
 {
   bool now = digitalRead(BUTTON_PIN) == LOW;
@@ -275,10 +287,15 @@ void readButton()
     if (down) { pressed = t; held = false; }
     else if (!held) { taps++; released = t; }
   }
-  if (down && !held && t - pressed >= HOLD_MS) { held = true; taps = 0; onAndOn = false; stopSong(); }
+  if (down && !held && t - pressed >= HOLD_MS)
+  {
+    held = true; taps = 0; onAndOn = false;
+    if (computerHere()) Serial.write('S'); else stopSong();
+  }
   if (taps && !down && t - released > DOUBLE_MS)      // (no second tap came: act on what came)
   {
-    if (taps >= 3) { onAndOn = true; randomSong(0); }
+    if (computerHere()) Serial.write(taps >= 3 ? 'L' : taps == 2 ? 'P' : 'N');   // (the app plays its own songs)
+    else if (taps >= 3) { onAndOn = true; randomSong(0); }
     else if (taps == 2) previousSong();
     else randomSong(0);
     taps = 0;
@@ -304,6 +321,8 @@ void loop()
 {
   while (Serial.available())
   {
+    heard = millis();
+    heardOnce = true;
     if (song != -1) stopSong();                       // (the computer takes over)
     midiByte(Serial.read());
   }

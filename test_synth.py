@@ -114,6 +114,34 @@ def test_player_stop():
     print('ok player stop')
 
 
+def test_board_link():
+    """midi_out.Link: pings the board, passes its button letters on (and nothing else), None when it is unplugged."""
+    class Fake:
+        READY = 0
+        def __init__(self, *_a):
+            self.pings, self.replies = 0, [b'', b'xN', b'S']
+
+        def ping(self):
+            self.pings += 1
+
+        def read(self):
+            if not self.replies:
+                raise OSError('gone')
+            return self.replies.pop(0)
+
+        def close(self):
+            pass
+    got, done = [], threading.Event()
+    real, midi_out.SerialPort = midi_out.SerialPort, Fake
+    try:
+        link = midi_out.Link('COM9', 115200, lambda b: (got.append(b), b is None and done.set()))
+        assert done.wait(3) and link.closed.is_set()
+    finally:
+        midi_out.SerialPort = real
+    assert got == ['N', 'S', None] and link.port.pings == 4, (got, link.port.pings)
+    print('ok board link')
+
+
 def test_store():
     folder = Path(tempfile.mkdtemp())
     old = store.SETTINGS, store.TOOLBOX
@@ -200,6 +228,7 @@ if __name__ == '__main__':
     test_ocarina_hero_folder()
     test_steppers()
     test_player_stop()
+    test_board_link()
     test_store()
     test_music_box()
     print('all stepper synth tests passed')
