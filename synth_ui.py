@@ -580,12 +580,7 @@ class Page(ttk.Frame):
 
         def keep_them():
             results = got['r']
-            tune = mic.corrections(results, self._tune())
-            settings = prefs.load_settings()
-            prefs.save_settings({**settings, 'stepper_clean': sorted(n for n, r in results.items() if r[2]),
-                                 'stepper_tune': {str(n): c for n, c in sorted(tune.items())}})
-            if self._link:
-                self._link.send_tune(tune)
+            self._set_tune([n for n, r in results.items() if r[2]], mic.corrections(results, self._tune()))
             self.note.configure(text='Tuned: songs now use the clean notes the mic found, and the board plays each '
                                 'note corrected. (Songs already on the board keep their notes until you put them on '
                                 'again.)')
@@ -595,6 +590,10 @@ class Page(ttk.Frame):
             stop.set()
             win.destroy()
         ttk.Button(bar, text='Close', command=close).pack(side='right')
+        ttk.Button(bar, text='Back up current tune...', command=lambda: self.backup_tune(win)).pack(side='left',
+                                                                                                 padx=(6, 0))
+        ttk.Button(bar, text='Restore a backup...', command=lambda: self.restore_tune(win)).pack(side='left',
+                                                                                              padx=(6, 0))
         keep = ttk.Button(bar, text='Keep these', command=keep_them, state='disabled')
         keep.pack(side='right', padx=(0, 6))
         go = ttk.Button(bar, text='Start', command=start)
@@ -603,6 +602,52 @@ class Page(ttk.Frame):
         win.bind('<Escape>', lambda _e: close())
         theme.center(win, self.winfo_toplevel())
         poll()
+
+    def _set_tune(self, clean, tune):
+        """Keeps the clean notes and corrections ({note: cents}) and sends the corrections to the board."""
+        settings = prefs.load_settings()
+        prefs.save_settings({**settings, 'stepper_clean': sorted(clean),
+                             'stepper_tune': {str(n): c for n, c in sorted(tune.items())}})
+        if self._link:
+            self._link.send_tune(tune)
+
+    def backup_tune(self, parent):
+        """Back up current tune...: the clean notes and corrections in use, saved to a file."""
+        import json
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(parent=parent, title='Back up the tune', defaultextension='.json',
+                                            initialfile='stepper tune.json', filetypes=[('Tune backups', '*.json')])
+        if not path:
+            return
+        data = {'stepper_clean': sorted(self._clean()), 'stepper_tune': {str(n): c for n, c in
+                                                                         sorted(self._tune().items())}}
+        try:
+            Path(path).write_text(json.dumps(data, indent=1), encoding='utf-8')
+        except OSError as err:
+            self.note.configure(text=f'Could not back up the tune: {err}')
+            return
+        self.note.configure(text=f'Tune backed up to {path}.')
+
+    def restore_tune(self, parent):
+        """Restore a backup...: a tune backed up before, put back in use (and on the board)."""
+        import json
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(parent=parent, title='Restore a tune backup',
+                                          filetypes=[('Tune backups', '*.json'), ('All files', '*.*')])
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding='utf-8'))
+            clean = [int(n) for n in data['stepper_clean'] if 36 <= int(n) <= 83]
+            tune = {int(n): max(-64, min(63, int(c))) for n, c in data['stepper_tune'].items() if 36 <= int(n) <= 83}
+            if len(clean) < 12:
+                raise ValueError('it has too few clean notes')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            self.note.configure(text=f'That is not a tune backup: {err}')
+            return
+        self._set_tune(clean, tune)
+        self.note.configure(text=f'Tune restored from {Path(path).name}: {len(clean)} clean notes'
+                            + (', and the board has its corrections.' if self._link else '.'))
 
     def button(self, b):
         """A press of the board's button (midi_out.Link): N a random song, P the one before, L on and on, S stop;
