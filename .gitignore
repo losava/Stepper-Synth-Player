@@ -4,3 +4,4 @@ __pycache__/
 synth_settings.json
 synth_settings.tmp
 firmware/StepperSynth/songs.h
+converted/

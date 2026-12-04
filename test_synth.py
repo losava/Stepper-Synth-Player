@@ -172,8 +172,8 @@ def test_tune():
 
 
 def test_audio():
-    """Play an audio file: a made-up WAV (a melody over a bass line) read back, its melody found note for note, and
-    with 4 voices the bass too; Windows' own decoder reads a WAV the same as the wave module."""
+    """Play an audio file: a made-up WAV (a melody over a bass line) turned into MIDI with Basic Pitch: the Melody
+    part has the melody note for note, the Rest part the bass; Windows' own decoder reads a WAV like the wave module."""
     import wave
     import numpy as np
     import audio
@@ -189,18 +189,21 @@ def test_audio():
                                                                        for h in range(5))
     x += np.random.default_rng(1).normal(0, 0.01, len(x))
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / 'song.wav'
+        path, mid = Path(tmp) / 'song.wav', Path(tmp) / 'out' / 'song.mid'
         with wave.open(str(path), 'wb') as w:
             w.setnchannels(2)
             w.setsampwidth(2)
             w.setframerate(rate)
             w.writeframes((np.repeat(np.clip(x, -1, 1), 2) * 32767).astype('<i2').tobytes())
-        got = audio.events(path, 1)
-        ons = [(round(at, 1), n) for at, st, n, _v in got if st == 0x90]
-        assert [n for _t, n in ons] == [n for _a, _b, n in melody], ons
-        assert all(abs(t - max(a, 0.1)) <= 0.15 for (t, _n), (a, _b, _m) in zip(ons, melody)), ons
-        four = {n for _t, st, n, _v in audio.events(path, 4) if st == 0x90}
-        assert {48, 43} <= four, four
+        assert audio.convert(path, mid) >= 8
+        data = mid.read_bytes()
+        parts = songs.midi_parts(data)
+        assert [label.split(' ')[0] for _p, label in parts] == ['Melody', 'Rest'], parts
+        ons = lambda part: [(round(e[0], 1), e[2]) for e in songs.midi_events(data, part) if e[1] & 0xF0 == 0x90]
+        got = [(t, n) for t, n in ons(parts[0][0]) if n < 70]          # (a blip on a high overtone is let go)
+        assert [n for _t, n in got] == [n for _a, _b, n in melody], got
+        assert all(abs(t - a) <= 0.1 for (t, _n), (a, _b, _m) in zip(got, melody)), got
+        assert {48, 43} <= {n for _t, n in ons(parts[1][0])}, ons(parts[1][0])
         if os.name == 'nt':
             data, r, ch = audio._read_windows(path)
             assert (r, ch) == (rate, 2) and len(data) == len(x) * 4

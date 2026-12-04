@@ -53,3 +53,5 @@ Python 3.14 with tkinter. `python stepper_synth.pyw` (or `Stepper Synth Player.b
 Stepper Synth Player by **Cum_Dumpster**, released under the [MIT License](LICENSE).
 
 Stepper music on a CNC shield comes from Jonathan Kayne's [Arduino MIDI Stepper Motor Instrument](https://github.com/jzkmath/Arduino-MIDI-Stepper-Motor-Instrument), and stall mode from David Scholten's MIDI Synth. The firmware here is written from scratch. Ocarina Hero is by ArielFalcon; this project is not affiliated with it and ships none of its songs.
+
+Play an audio file turns recordings into MIDI with Spotify's [Basic Pitch](https://github.com/spotify/basic-pitch) model (`basic_pitch/nmp.onnx`, Apache License 2.0, see `basic_pitch/LICENSE`), run with Microsoft's [ONNX Runtime](https://onnxruntime.ai) (MIT).

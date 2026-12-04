@@ -15,8 +15,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PYTHON = HERE.parent / 'python'
 OUT = HERE / 'share' / 'Stepper Synth Player.zip'
-APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'board.py', 'mic.py', 'audio.py', 'icon.png', 'icon.ico')
-SKIP_PY = ('Lib', '__pycache__')        # (Lib holds only site-packages; of those, only numpy goes: audio.py)
+APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'board.py', 'mic.py',
+       'audio.py', 'icon.png', 'icon.ico')
+SKIP_PY = ('Lib', '__pycache__')        # (Lib holds only site-packages; of those, numpy and onnxruntime go: audio.py)
 BAT = '''@echo off
 rem Opens Stepper Synth Player with the Python in this folder.
 start "" "%~dp0python\\pythonw.exe" "%~dp0app\\stepper_synth.pyw"
@@ -47,13 +48,16 @@ def main():
         z.write(HERE / 'LICENSE', root + 'LICENSE.txt')
         for name in APP:
             z.write(HERE / name, root + 'app/' + name)
+        for name in ('nmp.onnx', 'LICENSE'):                  # (Basic Pitch: Play an audio file)
+            z.write(HERE / 'basic_pitch' / name, root + 'app/basic_pitch/' + name)
         for p in sorted((HERE / 'firmware').rglob('*')):
             if p.is_file() and p.name != 'songs.h':          # (songs.h: the player's own songs, never shared)
                 z.write(p, root + 'firmware/' + p.relative_to(HERE / 'firmware').as_posix())
         n = 0
         for p in sorted(PYTHON.rglob('*')):
             rel = p.relative_to(PYTHON)
-            numpy = rel.parts[:2] == ('Lib', 'site-packages') and rel.parts[2:3] and rel.parts[2].startswith('numpy')
+            numpy = rel.parts[:2] == ('Lib', 'site-packages') and rel.parts[2:3] and rel.parts[2].startswith(
+                ('numpy', 'onnxruntime'))
             if p.is_dir() or (rel.parts[0] in SKIP_PY and not numpy) or '__pycache__' in rel.parts:
                 continue
             z.write(p, root + 'python/' + rel.as_posix())

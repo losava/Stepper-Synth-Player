@@ -337,7 +337,6 @@ class Page(ttk.Frame):
         self._link = None                 # the board's COM port, kept open (midi_out.Link): its button plays songs here
         self._played = []                 # the songs played (paths), for Previous
         self._on_and_on = False           # a triple tap: another random song when one ends
-        self._audio = {}                  # audio files' notes, (path, voices, date) -> events: listened to once
 
         box, body = theme.section(page, 'Play on')
         box.pack(fill='x')
@@ -778,35 +777,48 @@ class Page(ttk.Frame):
             _notes, melody = music.ocarina_hero_file(path)
             return music.melody_events(melody, row.get('bpm') or music.BPM)
         if _is_audio(path):
-            return self._audio_events(path, never_ask=True)
+            path = self._converted(path) or self._convert(path)   # (an audio song: its MIDI file)
         kept = self._parts().get(str(path))
         return music.midi_events(path.read_bytes(), None if kept in (None, 'all') else tuple(kept))
 
-    def _audio_events(self, path, ask=False, never_ask=False):
-        """An audio file's notes (audio.events): up to 4 voices, or the melody, as kept for it (asked the first time
-        unless "Always play all parts" is on). None when the question was closed. Kept in memory while the app runs."""
+    @staticmethod
+    def _midi_for(path):
+        """Where an audio file's MIDI file (made by Basic Pitch) is kept: converted/ next to the settings."""
+        import hashlib
+        tag = hashlib.sha1(os.path.normcase(str(Path(path).resolve())).encode()).hexdigest()[:6]
+        folder = Path(getattr(prefs, 'SETTINGS', __file__)).parent / 'converted'
+        return folder / f'{Path(path).stem[:60]}-{tag}.mid'
+
+    def _converted(self, path):
+        """The audio file's MIDI file when it is made and newer than the file, else None."""
+        mid = self._midi_for(path)
+        try:
+            return mid if mid.stat().st_mtime >= Path(path).stat().st_mtime else None
+        except OSError:
+            return None
+
+    def _convert(self, path):
+        """Makes the audio file's MIDI file with Basic Pitch (raises OSError / ValueError / ImportError)."""
         import audio
-        kept = self._parts().get(str(path))
-        if ask or (kept is None and not self.all_parts.get() and not never_ask):
-            pick = _tool('pick_one')
-            kept = pick(self, 'How should it play?', ['Up to 4 voices (all the parts it hears)', 'The melody only'],
-                        ['all', 'melody']) if pick else 'all'
-            if kept is None:
-                return None
-            settings = prefs.load_settings()
-            prefs.save_settings({**settings, 'synth_parts': {**self._parts(), str(path): kept}})
-        voices = 1 if kept == 'melody' else audio.MOTORS
-        key = (str(path), voices, Path(path).stat().st_mtime)
-        if key not in self._audio:
-            self.note.configure(text=f'Listening to {Path(path).name}...')
-            self.update_idletasks()
-            # shortcut: listens on the app's own thread (a few seconds a song); move it to a thread if it feels stuck.
-            self._audio[key] = audio.events(path, voices)
-        return self._audio[key]
+        mid = self._midi_for(path)
+        audio.convert(path, mid)
+        return mid
+
+    def _convert_then(self, path, then):
+        """Makes the audio file's MIDI file on a thread (a few seconds a minute of sound), then then(its path)."""
+        import threading
+        self.note.configure(text=f'Turning {Path(path).name} into MIDI with Basic Pitch... (a few seconds a minute)')
+
+        def work():
+            try:
+                self._inbox.put(('call', then, self._convert(path)))
+            except (OSError, ValueError, ImportError) as err:
+                self._inbox.put(('note', f'Could not turn {Path(path).name} into MIDI: {err}'))
+        threading.Thread(target=work, daemon=True).start()
 
     def play_audio(self, path=None):
-        """Play an audio file...: an MP3 (or WAV, M4A...) turned into notes and played; it gets a button under Your MIDI
-        songs."""
+        """Play an audio file...: an MP3 (or WAV, M4A...) turned into a MIDI file with Basic Pitch (the melody and the
+        rest as two parts) and played; the MIDI file gets a button under Your MIDI songs."""
         from tkinter import filedialog
         import audio
         settings = prefs.load_settings()
@@ -818,8 +830,16 @@ class Page(ttk.Frame):
         path = str(Path(path))
         if settings.get('audio_folder') != str(Path(path).parent):
             prefs.save_settings({**settings, 'audio_folder': str(Path(path).parent)})
-        if self.play_path(path):
-            self.add_songs([{'name': Path(path).stem[:40], 'path': path}])
+        name = Path(path).stem[:40]
+
+        def play(mid):
+            self.add_songs([{'name': name, 'path': str(mid)}])
+            self.play_path(str(mid))
+        mid = self._converted(path)
+        if mid:
+            play(mid)
+        else:
+            self._convert_then(path, play)
 
     def to_board(self):
         """Put my songs on the board...: pick songs from Your MIDI songs (a random set that fits to start with, full
@@ -897,6 +917,8 @@ class Page(ttk.Frame):
                     self.note.configure(text=msg[1])
                 elif msg[0] == 'connect':
                     self.connect()
+                elif msg[0] == 'call':
+                    msg[1](msg[2])
                 elif msg[0] == 'board':
                     _keep_setting('board_songs', msg[1])
                     self.show_board_songs()
@@ -953,13 +975,12 @@ class Page(ttk.Frame):
             row = next((r for r in self.songs() if r['path'] == str(path)), {})
             return self.play_hero_song({'path': str(path), 'title': row.get('name') or path.stem,
                                         'bpm': row.get('bpm') or music.BPM})
-        if _is_audio(path):
-            try:
-                events = self._audio_events(path, ask_part)
-            except (OSError, ValueError, ImportError) as err:
-                self.note.configure(text=f'Could not play that audio file: {err}')
-                return False
-            return events is not None and self._play(events, self._name_of(path))
+        if _is_audio(path):                                  # (its MIDI file plays: made first if need be)
+            mid = self._converted(path)
+            if mid:
+                return self.play_path(str(mid), ask_part, keep=False)
+            self._convert_then(path, lambda m: self.play_path(str(m), ask_part, keep=False))
+            return True
         try:
             data = path.read_bytes()
             got = self._part(path, data, ask_part)
@@ -1062,13 +1083,11 @@ class Page(ttk.Frame):
     def choose_part(self, path):
         """Picks the part again for a file (the next plays use it)."""
         if _is_audio(path):
-            try:
-                if self._audio_events(path, ask=True) is not None:
-                    self.note.configure(text=f'{Path(path).stem} plays ' + (
-                        'the melody only.' if self._parts().get(str(path)) == 'melody' else 'up to 4 voices.'))
-            except (OSError, ValueError, ImportError) as err:
-                self.note.configure(text=f'Could not read that audio file: {err}')
-            return
+            mid = self._converted(path)
+            if not mid:
+                self._convert_then(path, lambda m: self.choose_part(str(m)))
+                return
+            path = str(mid)
         try:
             data = Path(path).read_bytes()
             got = self._part(path, data, ask=True)

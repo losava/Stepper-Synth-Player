@@ -1,17 +1,24 @@
 """Play an audio file: reads an MP3, WAV, M4A, WMA or FLAC file (WAV with Python's own wave module, the rest with
-Windows' Media Foundation: nothing to install) and turns it into notes for the motors: the melody, or up to four
-voices. Needs numpy (Link's Tool Box's Python and Stepper Synth Player's zip have it)."""
+Windows' Media Foundation) and turns it into a MIDI file with Spotify's Basic Pitch (its model, basic_pitch/nmp.onnx,
+run with onnxruntime; Apache-2.0, see basic_pitch/LICENSE). The MIDI file has two parts: the melody (the highest
+notes) and the rest. Needs numpy and onnxruntime (Stepper Synth Player's zip has both)."""
 import os
+import struct
 import wave
 from pathlib import Path
 
-RATE = 11025                  # what the audio is turned into before listening for notes (B5's overtones fit under half)
-LOW, HIGH = 36, 83            # the notes it listens for: C2 to B5, what the motors play
-FRAME, HOP = 2048, 256        # samples per look (0.19 s; overtones tell close low notes apart) and between looks
-HARMONICS = 5                 # a note's overtones counted with it
-MIN_NOTE = 0.1                # shorter notes are dropped (seconds)
+HERE = Path(__file__).resolve().parent
+MODEL = next((d / 'basic_pitch' / 'nmp.onnx' for d in (HERE, HERE.parent) if (d / 'basic_pitch').is_dir()),
+             HERE / 'basic_pitch' / 'nmp.onnx')
 SUFFIXES = ('.mp3', '.wav', '.m4a', '.wma', '.flac', '.aac', '.ogg')   # (synth_ui._is_audio too)
-MOTORS = 4
+RATE = 22050                  # Basic Pitch listens at this rate,
+HOP = 256                     # one look every 256 samples (86 a second),
+WINDOW = 43844                # 2 seconds at a time (172 looks), the windows overlapping by
+OVERLAP = 30                  # 30 looks (half cut off each side when they are joined)
+ONSET, FRAME = 0.5, 0.3       # how sure a note's start, and its sounding, must be
+MIN_LOOKS = 11                # the shortest note: 11 looks (0.13 s)
+ENERGY_TOL = 11               # a note ends after this many quiet looks
+LOWEST = 21                   # Basic Pitch's 88 notes start at A0
 
 
 def read(path):
@@ -143,71 +150,144 @@ def resample(x, rate, to=RATE):
     return np.interp(t, np.arange(len(x)) / rate, x).astype(np.float32)
 
 
-def salience(x):
-    """How strongly each note C2-B5 sounds in each look at x (at RATE): an array [looks, notes], each note's
-    loudness with its overtones (log-squashed, so loud drums don't swamp it)."""
+def listen(x):
+    """Basic Pitch on x (mono, at RATE): (note, onset), each [looks, 88]: how sure it is each note sounds, and
+    starts, at each look."""
     import numpy as np
-    if len(x) < FRAME:
-        x = np.pad(x, (0, FRAME - len(x)))
-    looks = 1 + (len(x) - FRAME) // HOP
-    idx = np.arange(FRAME)[None, :] + HOP * np.arange(looks)[:, None]
-    spec = np.abs(np.fft.rfft(x[idx] * np.hanning(FRAME), n=2 * FRAME, axis=1))
-    spec = np.log1p(spec * 100)
-    hz = np.fft.rfftfreq(2 * FRAME, 1 / RATE)
-    out = np.zeros((looks, HIGH - LOW + 1), dtype=np.float32)
-    for j, n in enumerate(range(LOW, HIGH + 1)):
-        f0 = 440 * 2 ** ((n - 69) / 12)
-        for h in range(1, HARMONICS + 1):
-            if h * f0 >= RATE / 2:
-                break
-            band = (hz >= h * f0 * 2 ** (-0.4 / 12)) & (hz <= h * f0 * 2 ** (0.4 / 12))
-            out[:, j] += spec[:, band].max(axis=1) * 0.8 ** (h - 1)
-    return out
+    import onnxruntime
+    session = onnxruntime.InferenceSession(str(MODEL), providers=['CPUExecutionProvider'])
+    olap = OVERLAP * HOP
+    hop = WINDOW - olap
+    padded = np.concatenate([np.zeros(olap // 2, np.float32), x.astype(np.float32)])
+    starts = range(0, max(1, len(padded)), hop)
+    wins = np.zeros((len(starts), WINDOW, 1), np.float32)
+    for i, a in enumerate(starts):
+        part = padded[a:a + WINDOW]
+        wins[i, :len(part), 0] = part
+    note, onset = [], []
+    for i in range(0, len(wins), 16):                   # (16 windows at a time)
+        got = session.run(['StatefulPartitionedCall:1', 'StatefulPartitionedCall:2'],
+                          {'serving_default_input_2:0': wins[i:i + 16]})
+        note.append(got[0])
+        onset.append(got[1])
+    cut = OVERLAP // 2
+    looks = len(x) // HOP
+    join = lambda parts: np.concatenate(parts)[:, cut:-cut, :].reshape(-1, 88)[:looks]
+    return join(note), join(onset)
 
 
-def notes_from(sal, voices):
-    """The notes in sal (salience): per look, the strongest note (and with voices > 1, up to voices notes, not
-    overtones of one already taken, at least half as strong), held while they last. [(start, end, note)] in seconds."""
+def look_seconds(looks):
+    """Each look's time in seconds (as Basic Pitch times them: a small shift back each 2-second window)."""
     import numpy as np
-    looks = sal.shape[0]
-    lean = 1 + 0.01 * np.arange(sal.shape[1])           # (a semitone higher: 1% stronger, so the melody wins ties)
-    level = np.percentile(sal.max(axis=1), 90) if looks else 0
-    on = np.zeros(sal.shape, dtype=bool)
-    for t in range(looks):
-        row = (sal[t] - np.median(sal[t])) * lean        # (above the look's own background; the melody leans high)
-        top = row.max()
-        if top <= 0 or sal[t].max() < 0.55 * level:      # (quiet: no note)
+    i = np.arange(looks)
+    shift = HOP / RATE * (172 - WINDOW / HOP) + 0.0018
+    return i * HOP / RATE - shift * (i // 172)
+
+
+def notes_from(note, onset):
+    """The notes Basic Pitch heard: [(start look, end look, pitch, loudness 0-1)]. Its own way: starts at the peaks
+    of onset (and where a note grows), each held while it sounds; then whatever still sounds strongly, from its
+    loudest look outwards (the "melodia trick")."""
+    import numpy as np
+    looks, top = note.shape[0], 87
+    if not looks:
+        return []
+    diffs = [np.concatenate([np.zeros((n, 88)), note])[n:] - np.concatenate([np.zeros((n, 88)), note])[:-n]
+             for n in (1, 2)]
+    grow = np.clip(np.min(diffs, axis=0), 0, None)
+    grow[:2] = 0
+    if grow.max() > 0:
+        onset = np.maximum(onset, onset.max() * grow / grow.max())
+    peak = np.zeros_like(onset, dtype=bool)
+    peak[1:-1] = (onset[1:-1] > onset[:-2]) & (onset[1:-1] > onset[2:]) & (onset[1:-1] >= ONSET)
+    left, out = note.copy(), []
+
+    def clear(a, b, f):
+        left[a:b, max(0, f - 1):min(top, f + 1) + 1] = 0
+    for t, f in sorted(zip(*np.nonzero(peak)), reverse=True):
+        if t >= looks - 1:
             continue
-        for j in np.argsort(row)[::-1][:voices * 3]:
-            if row[j] < (1.0 if not on[t].any() else 0.5) * top:
-                break
-            if any(j - k in (12, 19, 24, 28, 31) and row[j] < 0.85 * row[k] for k in np.flatnonzero(on[t])):
-                continue                                 # (an overtone of a note already taken)
-            on[t, j] = True
-            if on[t].sum() >= voices:
-                break
-    for j in range(on.shape[1]):                         # (smooth: fill one-look gaps, drop one-look blips)
-        col = on[:, j]
-        col[1:-1] |= col[:-2] & col[2:]
-        col[1:-1] &= col[:-2] | col[2:]
-    out, sec = [], HOP / RATE
-    for j in range(on.shape[1]):
-        col = np.concatenate([[False], on[:, j], [False]]).astype(np.int8)
-        starts, ends = np.flatnonzero(np.diff(col) == 1), np.flatnonzero(np.diff(col) == -1)
-        for a, b in zip(starts, ends):
-            if (b - a) * sec >= MIN_NOTE:
-                out.append((a * sec + FRAME / 2 / RATE, b * sec + FRAME / 2 / RATE, LOW + j))
+        i, quiet = t + 1, 0
+        while i < looks - 1 and quiet < ENERGY_TOL:
+            quiet = quiet + 1 if left[i, f] < FRAME else 0
+            i += 1
+        i -= quiet
+        if i - t <= MIN_LOOKS:
+            continue
+        clear(t, i, f)
+        out.append((int(t), int(i), int(f) + LOWEST, float(note[t:i, f].mean())))
+    while left.max() > FRAME:
+        mid, f = np.unravel_index(np.argmax(left), left.shape)
+        left[mid, f] = 0
+        i, quiet = mid + 1, 0
+        while i < looks - 1 and quiet < ENERGY_TOL:
+            quiet = quiet + 1 if left[i, f] < FRAME else 0
+            clear(i, i + 1, f)
+            i += 1
+        end = i - 1 - quiet
+        i, quiet = mid - 1, 0
+        while i > 0 and quiet < ENERGY_TOL:
+            quiet = quiet + 1 if left[i, f] < FRAME else 0
+            clear(i, i + 1, f)
+            i -= 1
+        start = i + 1 + quiet
+        if end - start > MIN_LOOKS:
+            out.append((int(start), int(end), int(f) + LOWEST, float(note[start:end, f].mean())))
     return sorted(out)
 
 
-def events(path, voices=1):
-    """The file's notes as events [(seconds, status, pitch, velocity)] on channel 1, for midi_out.for_steppers. voices:
-    1 for the melody, up to 4. Raises ValueError when it can't be read."""
+def melody_flags(found):
+    """For each note: is it the melody (the highest note sounding for most of its length)?"""
+    import numpy as np
+    if not found:
+        return []
+    looks = max(b for _a, b, _n, _v in found) + 1
+    high = np.full(looks, -1)
+    for a, b, n, _v in found:
+        high[a:b] = np.maximum(high[a:b], n)
+    return [bool((high[a:b] == n).mean() >= 0.5) for a, b, n, _v in found]
+
+
+def write_midi(found, seconds):
+    """A Standard MIDI File (two tracks, Melody and Rest, 120 bpm) of found [(start look, end look, pitch,
+    loudness)], seconds: each look's time."""
+    per_sec = 960                                          # (480 ticks a beat at 120 bpm)
+
+    def number(v):
+        out = [v & 0x7F]
+        while v > 127:
+            v >>= 7
+            out.insert(0, v & 0x7F | 0x80)
+        return bytes(out)
+
+    def track(name, notes, channel):
+        ev = []
+        for a, b, n, v in notes:
+            ev.append((round(seconds[a] * per_sec), 1, 0x90 | channel, n, max(1, min(127, round(v * 127)))))
+            ev.append((round(seconds[min(b, len(seconds) - 1)] * per_sec), 0, 0x80 | channel, n, 0))
+        body, last = b'\x00\xff\x03' + number(len(name)) + name.encode(), 0
+        for tick, _on, st, n, v in sorted(ev):
+            body += number(max(0, tick - last)) + bytes([st, n, v])
+            last = max(last, tick)
+        body += b'\x00\xff\x2f\x00'
+        return b'MTrk' + struct.pack('>I', len(body)) + body
+    flags = melody_flags(found)
+    tempo = b'MTrk' + struct.pack('>I', 11) + b'\x00\xff\x51\x03\x07\xa1\x20\x00\xff\x2f\x00'   # (120 bpm)
+    return (b'MThd' + struct.pack('>IHHH', 6, 1, 3, 480) + tempo
+            + track('Melody', [f for f, m in zip(found, flags) if m], 0)
+            + track('Rest', [f for f, m in zip(found, flags) if not m], 1))
+
+
+def convert(path, out):
+    """The audio file at path as a MIDI file written to out (made with Basic Pitch). Returns how many notes it
+    heard. Raises ValueError when it can't be read or has no notes."""
     x, rate = read(path)
     if not len(x):
         raise ValueError('the file has no sound')
-    found = notes_from(salience(resample(x, rate)), voices)
+    note, onset = listen(resample(x, rate))
+    found = notes_from(note, onset)
     if not found:
         raise ValueError('no notes found in it')
-    out = [(a, 0x90, n, 100) for a, _b, n in found] + [(b, 0x80, n, 0) for _a, b, n in found]
-    return sorted(out, key=lambda e: (e[0], e[1] == 0x90))   # (at the same moment: offs before ons)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_bytes(write_midi(found, look_seconds(note.shape[0] + 1)))
+    return len(found)
