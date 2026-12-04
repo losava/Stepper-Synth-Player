@@ -213,6 +213,20 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
         side='left', padx=(6, 0))
     ttk.Button(row, text='Smallest first (the most songs)', command=lambda: again(smallest_first())).pack(
         side='left', padx=(6, 0))
+    ttk.Button(row, text='Fill the rest', command=lambda: again(fill_rest())).pack(side='left', padx=(6, 0))
+
+    def fill_rest():
+        """The songs picked, and random others (of the ones Show shows, full songs first) in the space left."""
+        import random
+        rest = [i for i in in_kind() if i not in picked]
+        random.shuffle(rest)
+        rest.sort(key=lambda i: not songs[i][2])            # (full songs first, each kind in a random order)
+        out_, used = sorted(picked), board.cost([songs[i][:2] for i in picked])
+        for i in rest:
+            if songs[i][1] and len(out_) < board.MAX_SONGS and used + len(songs[i][1]) + 4 <= room:
+                out_.append(i)
+                used += len(songs[i][1]) + 4
+        return out_
 
     def smallest_first():
         """As many songs as fit (of the ones Show shows): the smallest ones, so the most songs."""
