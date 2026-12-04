@@ -14,13 +14,15 @@
 // the button plays the app's songs instead: each press is sent back as one letter, N (tap: a random song), P (double
 // tap: the previous one), L (triple tap: on and on) or S (hold: stop), and the app plays the song.
 //
+// Tuning: the app's "Tune with the mic" measures how sharp or flat each note plays and sends a correction per note
+// (SysEx F0 7D 54 note cents+64 F7, -64 to +63 cents), kept in EEPROM, so stored songs play in tune too.
+//
 // The idea of stepper music on a CNC shield comes from Jonathan Kayne's Arduino MIDI Stepper Motor Instrument, and
 // "stall mode" (a motor buzzing back and forth on notes that make it shake) from David Scholten's MIDI Synth. This file
 // is written from scratch for Stepper Synth Player. MIT License (see the repository's LICENSE). No libraries needed.
 
 #include <avr/eeprom.h>
 #include <avr/pgmspace.h>
-#include <math.h>
 
 // -- settings ------------------------------------------------------------------------------------------------------
 #define MICROSTEPS 2          // what the drivers' microstep jumpers are set to: 1 (none), 2 (M0/MS1), 4, 8...
@@ -69,10 +71,21 @@ unsigned long nextStep[5];    // when its next step is due (micros)
 
 void noteOff(byte channel, byte n);
 
+#define EE_TUNE 16            // EEPROM: each note's correction in cents (signed), notes 36-83 at EE_TUNE + n - 36
+
+// Microseconds per full step for C2 to B2 (equal temperament, A4 = 440 Hz); each octave up halves them.
+const unsigned int BASE_US[12] PROGMEM = {15289, 14431, 13621, 12856, 12135, 11454, 10811, 10204, 9631, 9091, 8581, 8099};
+
 unsigned long periodFor(byte n)
 {
-  float hz = 440.0 * pow(2.0, (n - 69) / 12.0);
-  return (unsigned long)(1000000.0 / hz / MICROSTEPS + 0.5);
+  int8_t cents = n >= 36 && n <= 83 ? (int8_t)eeprom_read_byte((uint8_t *)(EE_TUNE + n - 36)) : 0;
+  if (cents < -64) cents = 0;                         // (never set: 0xFF reads as -1, close enough; others: none)
+  unsigned long us = pgm_read_word(&BASE_US[n % 12]);
+  int oct = n / 12 - 3;                               // (octave 0: notes 36-47)
+  if (oct < 0) us <<= -oct;
+  unsigned long d = (unsigned long)MICROSTEPS << (oct > 0 ? oct : 0);
+  us = (us + d / 2) / d;
+  return us - (long)us * cents / 1731;                // (a cent sharper: about 1/1731 shorter steps)
 }
 
 bool isStall(byte n)
@@ -120,9 +133,18 @@ void allOff()
 byte midiStatus, midiData1;
 bool midiHalf;                // the first data byte came, waiting for the second
 
+byte sysex[4], sysexLen;       // a SysEx message coming in (only the app's tuning one is used)
+bool inSysex;
+
 void midiByte(byte b)
 {
   if (b >= 0xF8) return;                              // (clock and other real-time bytes may come anywhere)
+  if (b == 0xF0) { inSysex = true; sysexLen = 0; return; }
+  if (inSysex && !(b & 0x80)) { if (sysexLen < 4) sysex[sysexLen] = b; sysexLen++; return; }
+  if (inSysex && b == 0xF7 && sysexLen == 4 && sysex[0] == 0x7D && sysex[1] == 0x54 && sysex[2] >= 36 &&
+      sysex[2] <= 83)
+    eeprom_update_byte((uint8_t *)(EE_TUNE + sysex[2] - 36), (byte)(int8_t)(sysex[3] - 64));   // (a note's tuning)
+  inSysex = false;
   if (b & 0x80) { midiStatus = b < 0xF0 ? b : 0; midiHalf = false; return; }
   byte type = midiStatus & 0xF0;
   if (!midiStatus || type == 0xC0 || type == 0xD0) return;   // (unknown, or one data byte: not used)

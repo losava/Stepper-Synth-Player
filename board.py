@@ -11,7 +11,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SKETCH = next((d / 'firmware' / 'StepperSynth' for d in (HERE, HERE.parent) if (d / 'firmware').is_dir()),
               HERE / 'firmware' / 'StepperSynth')       # (the repository, or the zip: app/ and firmware/ side by side)
-ROOM = 32256 - 7900           # (an Uno's flash less its bootloader, less the sketch: about 7550 bytes with songs)
+ROOM = 32256 - 6800           # (an Uno's flash less its bootloader, less the sketch: about 6250 bytes with songs)
 MAX_SONGS = 255               # (the sketch shuffles them in a byte each)
 OFF = 63                      # (the event code for "that motor stops")
 ARDUINO = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Arduino15' / 'packages' / 'arduino'

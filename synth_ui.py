@@ -376,6 +376,7 @@ class Page(ttk.Frame):
         theme.pill(acts, 'Stop', command=self.stop_all, kind=3, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Next', command=lambda: self.button('N'), kind=2, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Put my songs on the board...', command=self.to_board, kind=1, canvas_bg=theme.PANEL)
+        theme.pill(acts, 'Tune with the mic...', command=self.tune_with_mic, kind=2, canvas_bg=theme.PANEL)
         self.now = ttk.Label(body, text='Now playing: nothing', style='CardTitle.TLabel')
         self.now.pack(anchor='w', pady=(8, 0))
         self.note = ttk.Label(body, text='', style='CardMuted.TLabel', justify='left')
@@ -461,9 +462,141 @@ class Page(ttk.Frame):
         except OSError as err:
             self.note.configure(text=f'Could not open the board: {err}')
             return None
+        if self._tune():
+            self._link.send_tune(self._tune())          # (the board keeps them too; a new board gets them here)
         self.note.configure(text=f'Connected to {target[1]}: the board\'s button plays Your MIDI songs (tap: a random '
                             'one, double tap: the one before, triple tap: on and on, hold: stop).')
         return self._link
+
+    @staticmethod
+    def _clean():
+        """The notes the motors play cleanly: Tune with the mic's, else the ones measured on the author's box."""
+        got = prefs.load_settings().get('stepper_clean')
+        return frozenset(got) if isinstance(got, list) and len(got) >= 12 else midi_out.STEPPER_CLEAN
+
+    @staticmethod
+    def _tune():
+        """Tune with the mic's corrections: {note: cents}."""
+        got = prefs.load_settings().get('stepper_tune')
+        return {int(k): v for k, v in got.items()} if isinstance(got, dict) else {}
+
+    def tune_with_mic(self):
+        """Tune with the mic...: plays C2 to B5 on all four motors, listens, and shows each note's pitch and whether it
+        sounds clean; keeping them moves songs onto the clean notes and corrects each note's pitch on the board."""
+        import mic
+        import threading
+        link = self.connect()
+        if not link:
+            self.note.configure(text='Pick your board\'s USB (COM) port under Play on first.')
+            return
+        mics = mic.devices()
+        if not mics:
+            self.note.configure(text='No microphone found: plug one in, then try again.')
+            return
+        win = tk.Toplevel(self)
+        win.title('Tune with the mic')
+        win.transient(self.winfo_toplevel())
+        win.configure(background=theme.BG)
+        frm = ttk.Frame(win, padding=(16, 14))
+        frm.pack(fill='both', expand=True)
+        ttk.Label(frm, text='Put the microphone near the motors and keep the room quiet. The motors play every note '
+                  'from C2 to B5 (about 40 seconds) while the mic listens; then you see how sharp or flat each note '
+                  'is, and which ones sound clean.', foreground=theme.MUTED, wraplength=560,
+                  justify='left').pack(anchor='w')
+        row = ttk.Frame(frm)
+        row.pack(fill='x', pady=(10, 6))
+        ttk.Label(row, text='Microphone').pack(side='left')
+        which = tk.StringVar(value=mics[0])
+        ttk.Combobox(row, textvariable=which, values=mics, state='readonly', width=40).pack(side='left', padx=(6, 0))
+        status = ttk.Label(frm, text='', font=(theme.FAMILY, 10, 'bold'))
+        status.pack(anchor='w', pady=(4, 6))
+        box = tk.Listbox(frm, height=16, width=48, activestyle='none', background=theme.PANEL, foreground=theme.TEXT,
+                         highlightthickness=0, borderwidth=0, font=('Consolas', 10))
+        box.pack(fill='both', expand=True)
+        bar = ttk.Frame(frm)
+        bar.pack(fill='x', pady=(10, 0))
+        stop, inbox, got = threading.Event(), queue.Queue(), {}
+
+        def run(device):
+            try:
+                link.closed.wait(max(0.0, link.ready_at - time.perf_counter()))
+                began, samples = {}, {}
+                rec = threading.Thread(target=lambda: samples.setdefault('x', mic.record(
+                    mic.scale_seconds() + 2.0, device, lambda: began.setdefault('t', time.perf_counter()))),
+                    daemon=True)
+                rec.start()
+                while 't' not in began and rec.is_alive():
+                    time.sleep(0.01)
+                stop.wait(1.0)                             # (a second of the room first: how quiet it is)
+                played = time.perf_counter()
+                midi_out.play(link.port, mic.scale_events(), stop)
+                rec.join()
+                if stop.is_set():
+                    return
+                if 'x' not in samples:
+                    raise OSError('the microphone recorded nothing')
+                inbox.put(('done', mic.analyse(samples['x'], played - began['t'])))
+            except OSError as err:
+                inbox.put(('error', str(err)))
+
+        def start():
+            self.stop_all()
+            go.configure(state='disabled')
+            keep.configure(state='disabled')
+            box.delete(0, 'end')
+            status.configure(text='Playing the scale and listening... (about 40 seconds)', foreground=theme.TEXT)
+            threading.Thread(target=run, args=(mics.index(which.get()),), daemon=True).start()
+
+        def poll():
+            try:
+                kind, value = inbox.get_nowait()
+            except queue.Empty:
+                if win.winfo_exists():
+                    win.after(150, poll)
+                return
+            go.configure(state='normal', text='Again')
+            if kind == 'error':
+                status.configure(text=f'Could not tune: {value}', foreground=theme.ERROR)
+            else:
+                got['r'] = value
+                for n, (cents, share, clean) in value.items():
+                    box.insert('end', f'{mic.name(n):4} {cents:+6.1f} cents  {"clean" if clean else "rough"}'
+                                      f'  ({share:.0%} in tune)')
+                    box.itemconfigure('end', foreground=theme.TEXT if clean else theme.DIM)
+                n_clean = sum(c for _x, _s, c in value.values())
+                ok = n_clean >= 12
+                status.configure(text=f'{n_clean} of {len(value)} notes clean.' + (
+                    ' Keep these: songs use the clean notes, and the board plays each one corrected.' if ok else
+                    ' Too few to keep: move the mic closer, or turn it up, and try again.'),
+                    foreground=theme.GOLD if ok else theme.ERROR)
+                keep.configure(state='normal' if ok else 'disabled')
+            win.after(150, poll)
+
+        def keep_them():
+            results = got['r']
+            tune = mic.corrections(results, self._tune())
+            settings = prefs.load_settings()
+            prefs.save_settings({**settings, 'stepper_clean': sorted(n for n, r in results.items() if r[2]),
+                                 'stepper_tune': {str(n): c for n, c in sorted(tune.items())}})
+            if self._link:
+                self._link.send_tune(tune)
+            self.note.configure(text='Tuned: songs now use the clean notes the mic found, and the board plays each '
+                                'note corrected. (Songs already on the board keep their notes until you put them on '
+                                'again.)')
+            close()
+
+        def close():
+            stop.set()
+            win.destroy()
+        ttk.Button(bar, text='Close', command=close).pack(side='right')
+        keep = ttk.Button(bar, text='Keep these', command=keep_them, state='disabled')
+        keep.pack(side='right', padx=(0, 6))
+        go = ttk.Button(bar, text='Start', command=start)
+        go.pack(side='left')
+        win.protocol('WM_DELETE_WINDOW', close)
+        win.bind('<Escape>', lambda _e: close())
+        theme.center(win, self.winfo_toplevel())
+        poll()
 
     def button(self, b):
         """A press of the board's button (midi_out.Link): N a random song, P the one before, L on and on, S stop;
@@ -512,7 +645,7 @@ class Page(ttk.Frame):
                 self.note.configure(text='Baud is a number, like 115200.')
                 return False
             target = (*target, baud)
-            events = midi_out.for_steppers(events)      # (the board: motors on channels 1-4, notes it plays cleanly)
+            events = midi_out.for_steppers(events, clean=self._clean())   # (motors on channels 1-4, clean notes)
         self.stop()
         settings = prefs.load_settings()
         keep = {'stepper_device': self.device.get(), 'stepper_baud': target[2] if target[0] == 'serial' else
@@ -570,7 +703,7 @@ class Page(ttk.Frame):
         for row in self.songs():
             try:
                 path = Path(row['path'])
-                songs.append((row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row))),
+                songs.append((row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row), clean=self._clean())),
                               path.suffix.lower() != '.json' and parts.get(str(path)) in (None, 'all')))
             except (OSError, ValueError, KeyError):
                 bad += 1

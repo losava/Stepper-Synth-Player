@@ -142,6 +142,34 @@ def test_board_link():
     print('ok board link')
 
 
+def test_tune():
+    """Tune with the mic: a made-up recording of the scale (notes off by known cents, two rough) measured, and the
+    corrections and the SysEx messages that carry them."""
+    import math
+    import random
+    import mic
+    rng, rate = random.Random(5), mic.RATE
+    off = {n: (n % 7) * 4 - 12 for n in range(mic.LOW, mic.HIGH + 1)}          # (-12 to +12 cents)
+    rough = {45, 71}
+    offset = 1.0
+    x = [int(rng.gauss(0, 30)) for _ in range(int((offset + mic.scale_seconds() + 1) * rate))]
+    for k, n in enumerate(range(mic.LOW, mic.HIGH + 1)):
+        f = 440 * 2 ** ((n - 69 + off[n] / 100) / 12)
+        a = int((offset + k * mic.STEP) * rate)
+        for i in range(int(mic.HOLD * rate)):
+            x[a + i] += int(rng.gauss(0, 3000)) if n in rough else int(
+                2000 * math.sin(2 * math.pi * f * i / rate) + 900 * math.sin(4 * math.pi * f * i / rate))
+    got = mic.analyse(x, offset)
+    assert {n for n, r in got.items() if not r[2]} == rough, [n for n, r in got.items() if not r[2]]
+    assert all(abs(got[n][0] - off[n]) < 1 for n in got if n not in rough)
+    tune = mic.corrections(got, {45: 5, 60: 3})
+    assert tune[45] == 5 and tune[60] == round(3 - got[60][0]) and tune[36] == round(-got[36][0])
+    msgs = midi_out.tune_messages({36: -12, 37: 70})
+    assert len(msgs) == 48 and msgs[0] == bytes([0xF0, 0x7D, 0x54, 36, 52, 0xF7]) and msgs[1][4] == 127
+    assert msgs[2][4] == 64                                                  # (no correction: 0 cents)
+    print('ok tune')
+
+
 def test_store():
     folder = Path(tempfile.mkdtemp())
     old = store.SETTINGS, store.TOOLBOX
@@ -229,6 +257,7 @@ if __name__ == '__main__':
     test_steppers()
     test_player_stop()
     test_board_link()
+    test_tune()
     test_store()
     test_music_box()
     print('all stepper synth tests passed')

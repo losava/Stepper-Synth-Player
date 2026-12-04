@@ -17,6 +17,12 @@ MUSIC BOX (no computer needed)
   bird-like chirps and it stops; after a triple tap it starts a new round instead, until you hold the button. The reset or E-STOP button just restarts the board, which then stays quiet until the button is pressed.
   Power the Uno on its own (a USB power bank, or 7-12 V into its barrel jack): the shield's motor supply does not
   power it. MIDI from the computer still plays and stops a stored song.
+  Plugged into the computer with Stepper Synth Player open, the button plays the app's songs instead.
+
+TUNING WITH THE MIC
+  In Stepper Synth Player, "Tune with the mic..." plays C2 to B5 on all four motors while a microphone listens,
+  then shows how sharp or flat each note is and which ones sound clean. Keep them, and songs move onto the clean
+  notes, and the board gets a correction for each note (kept in its EEPROM, so stored songs play in tune too).
 
 UPLOADING BY HAND
   1. Open StepperSynth.ino in the Arduino IDE. Tools > Board: Arduino Uno. Tools > Port: the board's COM port.

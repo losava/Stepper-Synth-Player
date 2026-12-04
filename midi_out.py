@@ -149,6 +149,12 @@ class SerialPort:
         if not self._k.WriteFile(self._handle, bytes([0xFE]), 1, ctypes.byref(done), None):
             raise OSError('the board was unplugged')
 
+    def write(self, data):
+        import ctypes
+        done = ctypes.c_ulong()
+        if not self._k.WriteFile(self._handle, bytes(data), len(data), ctypes.byref(done), None):
+            raise OSError('the board was unplugged')
+
     def silence(self):
         for channel in range(16):
             self.send(0xB0 | channel, 123, 0)
@@ -262,11 +268,18 @@ class Link:
         self.ready_at = time.perf_counter() + SerialPort.READY      # (opening it restarted the board)
         self.closed = threading.Event()
         self._on_button = on_button
+        self._tune = None                 # corrections waiting to go to the board (send_tune)
         threading.Thread(target=self._work, daemon=True).start()
 
     def _work(self):
         while not self.closed.is_set():
             try:
+                tune = self._tune
+                if tune is not None and time.perf_counter() >= self.ready_at:
+                    self._tune = None
+                    for message in tune_messages(tune):
+                        self.port.write(message)
+                        self.closed.wait(0.005)              # (the board writes each to EEPROM: about 3.3 ms)
                 self.port.ping()
                 for b in self.port.read():
                     if chr(b) in self.BUTTONS:
@@ -278,10 +291,21 @@ class Link:
                 return
             self.closed.wait(0.1)
 
+    def send_tune(self, tune):
+        """Sends tune {note: cents} (Tune with the mic's corrections) to the board, once it is ready."""
+        self._tune = dict(tune)
+
     def close(self):
         if not self.closed.is_set():
             self.closed.set()
             self.port.close()
+
+
+def tune_messages(tune):
+    """The SysEx messages that set the board's correction for each note 36-83 (tune {note: cents}, others 0):
+    F0 7D 54 note cents+64 F7 (7D: for non-commercial use)."""
+    return [bytes([0xF0, 0x7D, 0x54, n, max(0, min(127, round(tune.get(n, 0)) + 64)), 0xF7])
+            for n in range(STEPPER_LOW, STEPPER_HIGH + 1)]
 
 
 def play_in_background(target, events, done=None, link=None):
