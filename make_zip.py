@@ -15,8 +15,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PYTHON = HERE.parent / 'python'
 OUT = HERE / 'share' / 'Stepper Synth Player.zip'
-APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'board.py', 'mic.py', 'icon.png', 'icon.ico')
-SKIP_PY = ('Lib', '__pycache__')        # (Lib holds only site-packages, which this app never imports)
+APP = ('stepper_synth.pyw', 'synth_ui.py', 'songs.py', 'midi_out.py', 'store.py', 'theme.py', 'board.py', 'mic.py', 'audio.py', 'icon.png', 'icon.ico')
+SKIP_PY = ('Lib', '__pycache__')        # (Lib holds only site-packages; of those, only numpy goes: audio.py)
 BAT = '''@echo off
 rem Opens Stepper Synth Player with the Python in this folder.
 start "" "%~dp0python\\pythonw.exe" "%~dp0app\\stepper_synth.pyw"
@@ -53,7 +53,8 @@ def main():
         n = 0
         for p in sorted(PYTHON.rglob('*')):
             rel = p.relative_to(PYTHON)
-            if p.is_dir() or rel.parts[0] in SKIP_PY or '__pycache__' in rel.parts:
+            numpy = rel.parts[:2] == ('Lib', 'site-packages') and rel.parts[2:3] and rel.parts[2].startswith('numpy')
+            if p.is_dir() or (rel.parts[0] in SKIP_PY and not numpy) or '__pycache__' in rel.parts:
                 continue
             z.write(p, root + 'python/' + rel.as_posix())
             n += 1

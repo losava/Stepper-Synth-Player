@@ -1,6 +1,7 @@
 """Stepper Synth Player's tests: songs (notes, MIDI files, Ocarina Hero songs), fitting songs to the motors, the
 player, and the settings file. No board, no sound: fakes stand in. Run: python test_synth.py"""
 import json
+import os
 import shutil
 import struct
 import sys
@@ -170,6 +171,42 @@ def test_tune():
     print('ok tune')
 
 
+def test_audio():
+    """Play an audio file: a made-up WAV (a melody over a bass line) read back, its melody found note for note, and
+    with 4 voices the bass too; Windows' own decoder reads a WAV the same as the wave module."""
+    import wave
+    import numpy as np
+    import audio
+    rate = 44100
+    melody = [(0.0, 0.5, 60), (0.5, 1.0, 62), (1.0, 1.5, 64), (1.5, 2.5, 67), (2.5, 3.0, 65), (3.0, 4.0, 60)]
+    x = np.zeros(int(4.5 * rate))
+    for notes, amp in ((melody, 0.3), ([(0.0, 2.0, 48), (2.0, 4.0, 43)], 0.2)):
+        for a, b, n in notes:
+            t = np.arange(int((b - a) * rate)) / rate
+            f = 440 * 2 ** ((n - 69) / 12)
+            env = np.minimum(1, t * 50) * np.exp(-t * 1.5)
+            x[int(a * rate):int(a * rate) + len(t)] += amp * env * sum(0.7 ** h * np.sin(2 * np.pi * f * (h + 1) * t)
+                                                                       for h in range(5))
+    x += np.random.default_rng(1).normal(0, 0.01, len(x))
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'song.wav'
+        with wave.open(str(path), 'wb') as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes((np.repeat(np.clip(x, -1, 1), 2) * 32767).astype('<i2').tobytes())
+        got = audio.events(path, 1)
+        ons = [(round(at, 1), n) for at, st, n, _v in got if st == 0x90]
+        assert [n for _t, n in ons] == [n for _a, _b, n in melody], ons
+        assert all(abs(t - max(a, 0.1)) <= 0.15 for (t, _n), (a, _b, _m) in zip(ons, melody)), ons
+        four = {n for _t, st, n, _v in audio.events(path, 4) if st == 0x90}
+        assert {48, 43} <= four, four
+        if os.name == 'nt':
+            data, r, ch = audio._read_windows(path)
+            assert (r, ch) == (rate, 2) and len(data) == len(x) * 4
+    print('ok audio')
+
+
 def test_store():
     folder = Path(tempfile.mkdtemp())
     old = store.SETTINGS, store.TOOLBOX
@@ -258,6 +295,7 @@ if __name__ == '__main__':
     test_player_stop()
     test_board_link()
     test_tune()
+    test_audio()
     test_store()
     test_music_box()
     print('all stepper synth tests passed')
