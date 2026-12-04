@@ -317,7 +317,7 @@ class Page(ttk.Frame):
         self._inbox = queue.Queue()
         self._stepper = None              # the playing song's stop Event
         self._link = None                 # the board's COM port, kept open (midi_out.Link): its button plays songs here
-        self._played = []                 # the songs the board's button played (paths), for "previous"
+        self._played = []                 # the songs played (paths), for Previous
         self._on_and_on = False           # a triple tap: another random song when one ends
 
         box, body = theme.section(page, 'Play on')
@@ -358,7 +358,9 @@ class Page(ttk.Frame):
         theme.pill(acts, 'Play a song...', command=self.play_song, kind=2, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Ocarina Hero songs...', command=self.play_ocarina_hero, kind=1, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Play my notes', command=self.play_own, kind=2, canvas_bg=theme.PANEL)
+        theme.pill(acts, 'Previous', command=lambda: self.button('P'), kind=2, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Stop', command=self.stop_all, kind=3, canvas_bg=theme.PANEL)
+        theme.pill(acts, 'Next', command=lambda: self.button('N'), kind=2, canvas_bg=theme.PANEL)
         theme.pill(acts, 'Put my songs on the board...', command=self.to_board, kind=1, canvas_bg=theme.PANEL)
         self.now = ttk.Label(body, text='Now playing: nothing', style='CardTitle.TLabel')
         self.now.pack(anchor='w', pady=(8, 0))
@@ -461,9 +463,9 @@ class Page(ttk.Frame):
             self.note.configure(text='Stopped (the board\'s button).')
         elif b == 'P' and len(self._played) > 1:
             self._played.pop()
-            self.play_path(self._played[-1])
+            self.play_path(self._played[-1], keep=False)
         elif b == 'P' and self._played:
-            self.play_path(self._played[-1])
+            self.play_path(self._played[-1], keep=False)
         else:
             self._on_and_on = self._on_and_on or b == 'L'
             self.play_random()
@@ -477,9 +479,7 @@ class Page(ttk.Frame):
         if not paths:
             self.note.configure(text='No songs to play: add some under Your MIDI songs first.')
             return
-        path = random.choice(paths)
-        self._played = (self._played + [path])[-50:]
-        self.play_path(path)
+        self.play_path(random.choice(paths))
 
     def stop_all(self):
         """Stop: the song, and on and on."""
@@ -653,8 +653,11 @@ class Page(ttk.Frame):
         prefs.save_settings({**settings, 'synth_parts': {**self._parts(), str(path): choice}})
         return (None if choice == 'all' else tuple(choice)), True
 
-    def play_path(self, path, ask_part=False):
-        """Plays a MIDI file as written (its part kept or picked), or an Ocarina Hero song file. True when it started."""
+    def play_path(self, path, ask_part=False, keep=True):
+        """Plays a MIDI file as written (its part kept or picked), or an Ocarina Hero song file. True when it started.
+        keep: remember it for Previous (False: Previous itself)."""
+        if keep:
+            self._played = (self._played + [str(path)])[-50:]
         path = Path(path)
         if path.suffix.lower() == '.json':
             row = next((r for r in self.songs() if r['path'] == str(path)), {})
