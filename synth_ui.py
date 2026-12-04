@@ -385,6 +385,9 @@ class Page(ttk.Frame):
         theme.pill(acts, 'Tune with the mic...', command=self.tune_with_mic, kind=2, canvas_bg=theme.PANEL)
         self.now = ttk.Label(body, text='Now playing: nothing', style='CardTitle.TLabel')
         self.now.pack(anchor='w', pady=(8, 0))
+        self.on_board = ttk.Label(body, text='', style='CardMuted.TLabel', justify='left')
+        self.on_board.pack(anchor='w', pady=(2, 0))
+        ttk.Button(body, text='Songs on the board...', command=self.see_board_songs).pack(anchor='w', pady=(4, 0))
         self.note = ttk.Label(body, text='', style='CardMuted.TLabel', justify='left')
         self.note.pack(anchor='w', pady=(6, 0))
 
@@ -423,7 +426,8 @@ class Page(ttk.Frame):
         self.folder_bar.pack(fill='x', pady=(6, 0))
         self.folder_btns = []
 
-        theme.watch_wrap(self, [self.hint, self.note, self.songs_hint, self.folder_hint])
+        theme.watch_wrap(self, [self.hint, self.note, self.songs_hint, self.folder_hint, self.on_board])
+        self.show_board_songs()
         self.refresh_devices()
         self.show_songs()
         self.show_folder()
@@ -602,6 +606,49 @@ class Page(ttk.Frame):
         win.bind('<Escape>', lambda _e: close())
         theme.center(win, self.winfo_toplevel())
         poll()
+
+    @staticmethod
+    def board_songs():
+        """The names of the songs last put on the board from here (from the settings, else the firmware's songs.h)."""
+        got = prefs.load_settings().get('board_songs')
+        if isinstance(got, list):
+            return got
+        try:
+            import board
+            text = (board.SKETCH / 'songs.h').read_text(encoding='utf-8')
+        except (ImportError, OSError):
+            return []
+        import re
+        return re.findall(r'^//   \d+: (.*)$', text, re.M)
+
+    def show_board_songs(self):
+        names = self.board_songs()
+        if not names:
+            self.on_board.configure(text='On the board: no songs yet (Put my songs on the board...).')
+            return
+        shown = ', '.join(names[:6]) + (f', and {len(names) - 6} more' if len(names) > 6 else '')
+        self.on_board.configure(text=f'On the board: {len(names)} song{"s" if len(names) != 1 else ""}: {shown}.')
+
+    def see_board_songs(self):
+        """Songs on the board...: a list of them all."""
+        names = self.board_songs()
+        win = tk.Toplevel(self)
+        win.title('Songs on the board')
+        win.transient(self.winfo_toplevel())
+        win.configure(background=theme.BG)
+        frm = ttk.Frame(win, padding=(16, 14))
+        frm.pack(fill='both', expand=True)
+        ttk.Label(frm, text=f'{len(names)} songs on the board (as last put on it from this computer).',
+                  foreground=theme.MUTED).pack(anchor='w')
+        box = tk.Listbox(frm, height=min(20, max(3, len(names))), width=60, activestyle='none',
+                         background=theme.PANEL, foreground=theme.TEXT, highlightthickness=0, borderwidth=0,
+                         font=theme.FONT)
+        box.pack(fill='both', expand=True, pady=(8, 8))
+        for i, n in enumerate(names, 1):
+            box.insert('end', f'{i}. {n}')
+        ttk.Button(frm, text='Close', command=win.destroy).pack(anchor='e')
+        win.bind('<Escape>', lambda _e: win.destroy())
+        theme.center(win, self.winfo_toplevel())
 
     def _set_tune(self, clean, tune):
         """Keeps the clean notes and corrections ({note: cents}) and sends the corrections to the board."""
@@ -834,6 +881,7 @@ class Page(ttk.Frame):
                 msg = (f'Done: {len(picked)} songs on the board ({size} of 32256 bytes). Unplugged from the computer, '
                        'its button plays them; plugged in with this app open, it plays Your MIDI songs.'
                        + (f' ({bad} could not be read.)' if bad else ''))
+                self._inbox.put(('board', [name for name, _d in picked]))
             except (OSError, RuntimeError) as err:
                 msg = f'Could not put the songs on the board: {err}'
             self._inbox.put(('note', msg))
@@ -849,6 +897,9 @@ class Page(ttk.Frame):
                     self.note.configure(text=msg[1])
                 elif msg[0] == 'connect':
                     self.connect()
+                elif msg[0] == 'board':
+                    _keep_setting('board_songs', msg[1])
+                    self.show_board_songs()
                 elif msg[0] == 'button':
                     self.button(msg[1])
                 elif msg[0] == 'done':
