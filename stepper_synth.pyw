@@ -11,7 +11,7 @@ import theme       # noqa: E402
 import synth_ui    # noqa: E402
 
 TITLE = 'Stepper Synth Player'
-VERSION = '1.5.0'
+VERSION = '2.0.0'
 TABS = ('Synth Player', 'Settings', 'Look')     # (the tabs whose colours the Look tab sets)
 
 
