@@ -106,12 +106,15 @@ def ask_ocarina_hero(parent, actions):
 
 
 SIZE_SORTS = ('List order', 'Smallest first', 'Largest first', 'A to Z')
+KINDS = ('All songs', 'Full songs (all channels)', 'Short songs')
 
 
 def pick_board_songs(parent, songs, room, chosen, random_set):
     """A window to pick the songs for the board. songs [(name, bytes, full)]: click a song to pick it or take it off;
     the line under the list shows the space they take of room and whether they fit, and greys out songs too big for
-    the space left. Sort by size or name; "Smallest first" picks the most songs that fit. chosen: the indexes picked at first; random_set() gives another random set's indexes.
+    the space left. Show: all, full or short songs (the list and both buttons use only those). Sort by size or name;
+    "Smallest first" picks the most songs that fit. chosen: the indexes picked at first; random_set(indexes) gives a
+    random set of those.
     Returns the picked indexes, or None when closed."""
     import board
     win = tk.Toplevel(parent)
@@ -121,13 +124,18 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
     frm = ttk.Frame(win, padding=(16, 14))
     frm.pack(fill='both', expand=True)
     ttk.Label(frm, text='Click songs to put them on the board (click again to take one off). Full = a whole MIDI '
-              'file, short = a melody.', foreground=theme.MUTED).pack(anchor='w')
+              'file, all its channels; short = a melody or one part. Show picks which ones the list and the buttons '
+              'use.', foreground=theme.MUTED).pack(anchor='w')
     top = ttk.Frame(frm)
     top.pack(fill='x', pady=(8, 8))
     ttk.Label(top, text='Search').pack(side='left')
     text = tk.StringVar()
     entry = ttk.Entry(top, textvariable=text, width=40)
     entry.pack(side='left', fill='x', expand=True, padx=(6, 12))
+    ttk.Label(top, text='Show').pack(side='left')
+    kind = tk.StringVar(value=KINDS[0])
+    kind_box = ttk.Combobox(top, textvariable=kind, values=KINDS, state='readonly', width=24)
+    kind_box.pack(side='left', padx=(6, 12))
     ttk.Label(top, text='Sort').pack(side='left')
     order = tk.StringVar(value=SIZE_SORTS[0])
     sort_box = ttk.Combobox(top, textvariable=order, values=SIZE_SORTS, state='readonly', width=16)
@@ -161,9 +169,13 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
                        + (f' At most {board.MAX_SONGS} songs.' if len(picked) > board.MAX_SONGS else ''))
         go.configure(state='normal' if picked and left >= 0 and len(picked) <= board.MAX_SONGS else 'disabled')
 
+    def in_kind():
+        k = KINDS.index(kind.get())
+        return [i for i, s in enumerate(songs) if k == 0 or bool(s[2]) == (k == 1)]
+
     def refresh(*_):
         words = text.get().lower().split()
-        shown[:] = [i for i, s in enumerate(songs) if all(w in s[0].lower() for w in words)]
+        shown[:] = [i for i in in_kind() if all(w in songs[i][0].lower() for w in words)]
         how = order.get()
         if how == 'Smallest first':
             shown.sort(key=lambda i: len(songs[i][1]))
@@ -196,21 +208,22 @@ def pick_board_songs(parent, songs, room, chosen, random_set):
     go = ttk.Button(row, text='Put on the board', command=lambda: (out.setdefault('v', sorted(picked)), win.destroy()))
     go.pack(side='right', padx=(0, 6))
     ttk.Button(row, text='Clear', command=lambda: again(())).pack(side='left')
-    ttk.Button(row, text='Random set (full songs first)', command=lambda: again(random_set())).pack(side='left',
-                                                                                                    padx=(6, 0))
+    ttk.Button(row, text='Random set (full songs first)', command=lambda: again(random_set(in_kind()))).pack(
+        side='left', padx=(6, 0))
     ttk.Button(row, text='Smallest first (the most songs)', command=lambda: again(smallest_first())).pack(
         side='left', padx=(6, 0))
 
     def smallest_first():
-        """As many songs as fit: the smallest ones, so the most songs (shorter ones first)."""
+        """As many songs as fit (of the ones Show shows): the smallest ones, so the most songs."""
         out_, used = [], 2
-        for i in sorted(range(len(songs)), key=lambda i: len(songs[i][1])):
+        for i in sorted(in_kind(), key=lambda i: len(songs[i][1])):
             if songs[i][1] and len(out_) < board.MAX_SONGS and used + len(songs[i][1]) + 4 <= room:
                 out_.append(i)
                 used += len(songs[i][1]) + 4
         return out_
     text.trace_add('write', refresh)
     sort_box.bind('<<ComboboxSelected>>', refresh)
+    kind_box.bind('<<ComboboxSelected>>', refresh)
     box.bind('<<ListboxSelect>>', clicked)
     win.bind('<Escape>', lambda _e: win.destroy())
     refresh()
@@ -452,22 +465,23 @@ class Page(ttk.Frame):
         if board is None or not board.SKETCH.is_dir():
             self.note.configure(text='The firmware folder is not here: use Stepper Synth Player (it comes with it).')
             return
-        songs, bad = [], 0                     # (name, bytes, full: a MIDI file, which a random set puts on first)
+        songs, bad = [], 0         # (name, bytes, full: a MIDI file with all its parts, which a random set puts on first)
+        parts = self._parts()
         for row in self.songs():
             try:
+                path = Path(row['path'])
                 songs.append((row['name'], board.song_bytes(midi_out.for_steppers(self.song_events(row))),
-                              Path(row['path']).suffix.lower() != '.json'))
+                              path.suffix.lower() != '.json' and parts.get(str(path)) in (None, 'all')))
             except (OSError, ValueError, KeyError):
                 bad += 1
         if not songs:
             self.note.configure(text='No songs to put on the board: add some under Your MIDI songs first.')
             return
 
-        def random_set():
-            index = {id(s): i for i, s in enumerate(songs)}
-            full = [s for s in songs if s[2]]
-            short = [s for s in songs if not s[2]]
-            return [index[id(s)] for s in board.pack(short, first=full)]
+        def random_set(only=range(len(songs))):
+            full = [(i, *songs[i][1:2]) for i in only if songs[i][2]]       # (index first: pack returns them)
+            short = [(i, *songs[i][1:2]) for i in only if not songs[i][2]]
+            return [s[0] for s in board.pack(short, first=full)]
         chosen = pick_board_songs(self, songs, board.ROOM, random_set(), random_set)
         if not chosen:
             return
